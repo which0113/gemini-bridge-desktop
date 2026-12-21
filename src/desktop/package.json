@@ -1,0 +1,15 @@
+{
+  "name": "gemini-bridge-desktop",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Gemini Bridge Desktop — Tauri 2 + WebView2 桌面伴侣",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:debug": "tauri build --debug --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

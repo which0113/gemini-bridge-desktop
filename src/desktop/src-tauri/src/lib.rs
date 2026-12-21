@@ -1,0 +1,1092 @@
+//! Gemini Bridge Desktop — Tauri 2 + WebView2 Rust 核心层。
+//!
+//! 负责：配置读写、本机 Gemini Bridge Native Host 协议通信、剪贴板与 Gemini 贴 @ 快捷键、
+//! 系统托盘、全局热键、通知、单实例、窗口几何持久化与文件夹选择。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+const HOTKEY_STRING: &str = "Alt+Shift+G";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn hotkey_string() -> String {
+    std::env::var("GB_HOTKEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| HOTKEY_STRING.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 配置
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AppConfig {
+    connector_name: String,
+    theme: String,
+    sound_enabled: bool,
+    task_done_sound: bool,
+    auto_check_updates: bool,
+    sound_volume: i32,
+    hotkey_enabled: bool,
+    paste_directly_into_gemini: bool,
+    auto_approve_all: bool,
+    context_limit_tokens: i64,
+    bridge_state_dir: String,
+    window_geometry: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            connector_name: "Gemini Bridge".into(),
+            theme: "auto".into(),
+            sound_enabled: true,
+            task_done_sound: true,
+            auto_check_updates: true,
+            sound_volume: 80,
+            hotkey_enabled: true,
+            paste_directly_into_gemini: true,
+            auto_approve_all: false,
+            context_limit_tokens: 256000,
+            bridge_state_dir: String::new(),
+            window_geometry: String::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    fn sanitized(mut self) -> Self {
+        let name = self.connector_name.trim().to_string();
+        self.connector_name = if name.is_empty() {
+            "Gemini Bridge".into()
+        } else {
+            name.chars().take(64).collect()
+        };
+        let theme = self.theme.trim().to_lowercase();
+        self.theme = match theme.as_str() {
+            "light" | "dark" | "auto" => theme,
+            _ => "auto".into(),
+        };
+        self.sound_volume = self.sound_volume.clamp(0, 100);
+        if !matches!(self.context_limit_tokens, 128000 | 256000 | 1000000) {
+            self.context_limit_tokens = 256000;
+        }
+        self.bridge_state_dir = self.bridge_state_dir.trim().to_string();
+        let geom = self.window_geometry.trim().to_string();
+        self.window_geometry = if parse_geometry(&geom).is_some() { geom } else { String::new() };
+        self
+    }
+}
+
+fn local_app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("AppData\\Local")
+        })
+}
+
+fn desktop_config_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("GEMINI_BRIDGE_DESKTOP_DIR") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
+        }
+    }
+    local_app_data().join("GeminiBridgeDesktop")
+}
+
+fn config_file_path() -> PathBuf {
+    desktop_config_dir().join("config.json")
+}
+
+fn state_dir_for(cfg: &AppConfig) -> PathBuf {
+    if let Ok(v) = std::env::var("GEMINI_BRIDGE_STATE_DIR") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
+        }
+    }
+    if !cfg.bridge_state_dir.trim().is_empty() {
+        return PathBuf::from(cfg.bridge_state_dir.trim());
+    }
+    let dir = local_app_data().join("GeminiBridge");
+    if dir.is_dir() {
+        return dir;
+    }
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
+        .join(".gemini")
+        .join("bridge")
+}
+
+fn load_config_from_disk() -> AppConfig {
+    let path = config_file_path();
+    match fs::read_to_string(&path) {
+        Ok(txt) => serde_json::from_str::<AppConfig>(&txt)
+            .unwrap_or_default()
+            .sanitized(),
+        Err(_) => AppConfig::default(),
+    }
+}
+
+fn persist_config(cfg: &AppConfig) -> Result<AppConfig, String> {
+    let clean = cfg.clone().sanitized();
+    let dir = desktop_config_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
+    let path = dir.join("config.json");
+    let tmp = dir.join("config.json.tmp");
+    fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("写入配置失败：{e}"))?;
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&path);
+        fs::rename(&tmp, &path).map_err(|e| format!("替换配置失败：{e}"))?;
+    }
+    Ok(clean)
+}
+
+fn parse_geometry(geom: &str) -> Option<(u32, u32, i32, i32)> {
+    // 形如 1200x800+100-60（内部单位为物理像素）
+    let s = geom.trim();
+    let x_idx = s.find('x')?;
+    let w: u32 = s[..x_idx].parse().ok()?;
+    let rest = &s[x_idx + 1..];
+    let sign_idx = rest.find(['+', '-'])?;
+    let h: u32 = rest[..sign_idx].parse().ok()?;
+    if w < 400 || h < 300 {
+        return None;
+    }
+    let coords = &rest[sign_idx..];
+    let second = coords[1..].find(['+', '-'])? + 1;
+    let x: i32 = coords[..second].parse().ok()?;
+    let y: i32 = coords[second..].parse().ok()?;
+    Some((w, h, x, y))
+}
+
+// ---------------------------------------------------------------------------
+// 运行时状态与 Native Host 桥接
+// ---------------------------------------------------------------------------
+
+struct RuntimeState {
+    config: Mutex<AppConfig>,
+    bridge: Mutex<Option<Child>>,
+    hotkey: Mutex<String>,
+    hotkey_registered: AtomicBool,
+    hotkey_fallback: AtomicBool,
+    tray_hint_shown: AtomicBool,
+}
+
+impl RuntimeState {
+    fn new(cfg: AppConfig) -> Self {
+        Self {
+            config: Mutex::new(cfg),
+            bridge: Mutex::new(None),
+            hotkey: Mutex::new(hotkey_string()),
+            hotkey_registered: AtomicBool::new(false),
+            hotkey_fallback: AtomicBool::new(false),
+            tray_hint_shown: AtomicBool::new(false),
+        }
+    }
+
+    fn cfg(&self) -> AppConfig {
+        self.config.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn kill_bridge(&self) {
+        if let Ok(mut guard) = self.bridge.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn spawn_native_host(state_dir: &Path) -> Result<Child, String> {
+    let host = state_dir.join("native-host.cmd");
+    if !host.is_file() {
+        return Err(format!("未找到本机 Native Host 入口：{}", host.display()));
+    }
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/D", "/C", "call"]).arg(&host);
+    cmd.env("GEMINI_BRIDGE_STATE_DIR", state_dir);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd.spawn().map_err(|e| format!("启动 Native Host 失败：{e}"))
+}
+
+fn exchange(child: &mut Child, request: &Value) -> Result<Value, String> {
+    let encoded = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    {
+        let stdin = child.stdin.as_mut().ok_or_else(|| "Native Host stdin 不可用".to_string())?;
+        stdin
+            .write_all(&(encoded.len() as u32).to_le_bytes())
+            .map_err(|e| format!("写入 Native Host 失败：{e}"))?;
+        stdin
+            .write_all(&encoded)
+            .map_err(|e| format!("写入 Native Host 失败：{e}"))?;
+        stdin.flush().map_err(|e| format!("刷新 Native Host 失败：{e}"))?;
+    }
+    let stdout = child.stdout.as_mut().ok_or_else(|| "Native Host stdout 不可用".to_string())?;
+    let mut header = [0u8; 4];
+    stdout
+        .read_exact(&mut header)
+        .map_err(|e| format!("读取 Native Host 响应失败：{e}"))?;
+    let len = u32::from_le_bytes(header) as usize;
+    if len == 0 || len > 8 * 1024 * 1024 {
+        return Err(format!("无效的 Native Host 响应长度：{len}"));
+    }
+    let mut body = vec![0u8; len];
+    stdout
+        .read_exact(&mut body)
+        .map_err(|e| format!("读取 Native Host 响应正文失败：{e}"))?;
+    let resp: Value = serde_json::from_slice(&body).map_err(|e| format!("解析 Native Host 响应失败：{e}"))?;
+    if resp.get("ok") == Some(&Value::Bool(true)) {
+        Ok(resp.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        let msg = resp
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("本机 Bridge 操作失败");
+        Err(msg.to_string())
+    }
+}
+
+fn call_bridge(state: &RuntimeState, request: &Value) -> Result<Value, String> {
+    let cfg = state.cfg();
+    let state_dir = state_dir_for(&cfg);
+    let mut guard = state
+        .bridge
+        .lock()
+        .map_err(|_| "Bridge 状态锁异常".to_string())?;
+    let mut last_err = String::new();
+    for _attempt in 0..2 {
+        if guard.is_none() {
+            match spawn_native_host(&state_dir) {
+                Ok(child) => *guard = Some(child),
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            }
+        }
+        let child = guard.as_mut().expect("child exists");
+        match exchange(child, request) {
+            Ok(data) => return Ok(data),
+            Err(e) => {
+                last_err = e;
+                if let Some(mut c) = guard.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+// ---------------------------------------------------------------------------
+// Windows 原生能力：剪贴板 / 快捷键 / Gemini 窗口 / 单实例
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+
+    pub type HWND = *mut c_void;
+    pub type HANDLE = *mut c_void;
+    pub type BOOL = i32;
+    pub type LPARAM = isize;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct RECT {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct KEYBDINPUT {
+        pub w_vk: u16,
+        pub w_scan: u16,
+        pub dw_flags: u32,
+        pub time: u32,
+        pub dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub union INPUT_UNION {
+        pub ki: KEYBDINPUT,
+        pub _pad: [u8; 32],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct INPUT {
+        pub r#type: u32,
+        pub u: INPUT_UNION,
+    }
+
+    const _: [(); 40] = [(); std::mem::size_of::<INPUT>()];
+
+    pub type EnumWindowsProc = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn EnumWindows(lp_enum_func: EnumWindowsProc, l_param: LPARAM) -> BOOL;
+        pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+        pub fn IsIconic(hwnd: HWND) -> BOOL;
+        pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
+        pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+        pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+        pub fn GetForegroundWindow() -> HWND;
+        pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+        pub fn ShowWindow(hwnd: HWND, cmd_show: i32) -> BOOL;
+        pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+        pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+        pub fn OpenClipboard(hwnd: HWND) -> BOOL;
+        pub fn EmptyClipboard() -> BOOL;
+        pub fn SetClipboardData(format: u32, mem: HANDLE) -> HANDLE;
+        pub fn CloseClipboard() -> BOOL;
+        pub fn SendInput(count: u32, inputs: *const INPUT, size: i32) -> u32;
+        pub fn GetAsyncKeyState(vk: i32) -> i16;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+        pub fn QueryFullProcessImageNameW(hwnd: HANDLE, flags: u32, buf: *mut u16, size: *mut u32) -> BOOL;
+        pub fn CloseHandle(handle: HANDLE) -> BOOL;
+        pub fn GlobalAlloc(flags: u32, bytes: usize) -> HANDLE;
+        pub fn GlobalLock(mem: HANDLE) -> *mut c_void;
+        pub fn GlobalUnlock(mem: HANDLE) -> BOOL;
+        pub fn GlobalFree(mem: HANDLE) -> HANDLE;
+        pub fn CreateMutexW(attrs: *mut c_void, initial_owner: BOOL, name: *const u16) -> HANDLE;
+        pub fn GetLastError() -> u32;
+    }
+
+    pub const SW_SHOW: i32 = 5;
+    pub const SW_RESTORE: i32 = 9;
+    pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    pub const CF_UNICODETEXT: u32 = 13;
+    pub const GMEM_MOVEABLE: u32 = 2;
+    pub const INPUT_KEYBOARD: u32 = 1;
+    pub const KEYEVENTF_KEYUP: u32 = 0x0002;
+    pub const VK_CONTROL: u16 = 0x11;
+    pub const VK_SHIFT: u16 = 0x10;
+    pub const VK_MENU: u16 = 0x12;
+    pub const VK_ESCAPE: u16 = 0x1B;
+    pub const VK_O: u16 = 0x4F;
+    pub const VK_V: u16 = 0x56;
+    pub const ERROR_ALREADY_EXISTS: u32 = 183;
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn set_clipboard_text(text: &str) -> bool {
+    use win32::*;
+    let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = data.len() * 2;
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !opened {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+        GlobalUnlock(hmem);
+        let ok = !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
+#[cfg(windows)]
+fn get_window_title(hwnd: win32::HWND) -> String {
+    unsafe {
+        let len = win32::GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let n = win32::GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+#[cfg(windows)]
+fn process_basename(pid: u32) -> String {
+    use win32::*;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = vec![0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0;
+        CloseHandle(handle);
+        if !ok {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        full.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+    }
+}
+
+#[cfg(windows)]
+struct GeminiCandidate {
+    score: i64,
+    hwnd: usize,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_windows_cb(hwnd: win32::HWND, lparam: win32::LPARAM) -> win32::BOOL {
+    use win32::*;
+    let list = &mut *(lparam as *mut Vec<GeminiCandidate>);
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == std::process::id() {
+        return 1;
+    }
+    if process_basename(pid) != "gemini.exe" {
+        return 1;
+    }
+    let minimized = IsIconic(hwnd) != 0;
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetWindowRect(hwnd, &mut rect);
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    if !minimized && (w < 320 || h < 220) {
+        return 1;
+    }
+    let title = get_window_title(hwnd).to_lowercase();
+    let mut score: i64 = if !minimized { (w as i64) * (h as i64) } else { 0 };
+    if title.contains("gemini") {
+        score += 5_000_000;
+    }
+    if hwnd == GetForegroundWindow() {
+        score += 10_000_000;
+    }
+    list.push(GeminiCandidate { score, hwnd: hwnd as usize });
+    1
+}
+
+#[cfg(windows)]
+fn find_gemini_window() -> Option<win32::HWND> {
+    use win32::*;
+    let mut list: Vec<GeminiCandidate> = Vec::new();
+    unsafe {
+        EnumWindows(Some(enum_windows_cb), &mut list as *mut _ as LPARAM);
+    }
+    list.sort_by_key(|c| -c.score);
+    list.first().map(|c| c.hwnd as HWND)
+}
+
+#[cfg(windows)]
+fn wait_modifiers_released(timeout_ms: u64) {
+    use win32::*;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(timeout_ms) {
+        unsafe {
+            let alt = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            let shift = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            if !alt && !shift && !ctrl {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[cfg(windows)]
+fn send_key_chord(vks: &[u16]) -> bool {
+    use win32::*;
+    if vks.is_empty() {
+        return false;
+    }
+    let mut events: Vec<INPUT> = Vec::with_capacity(vks.len() * 2);
+    for vk in vks {
+        events.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            u: INPUT_UNION {
+                ki: KEYBDINPUT { w_vk: *vk, w_scan: 0, dw_flags: 0, time: 0, dw_extra_info: 0 },
+            },
+        });
+    }
+    for vk in vks.iter().rev() {
+        events.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            u: INPUT_UNION {
+                ki: KEYBDINPUT { w_vk: *vk, w_scan: 0, dw_flags: KEYEVENTF_KEYUP, time: 0, dw_extra_info: 0 },
+            },
+        });
+    }
+    let sent = unsafe { SendInput(events.len() as u32, events.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    sent == events.len() as u32
+}
+
+#[cfg(windows)]
+fn paste_impl(text: &str, new_chat: bool, paste: bool) -> Result<String, String> {
+    use win32::*;
+    if !set_clipboard_text(text) {
+        return Err("写入系统剪贴板失败".into());
+    }
+    if !paste {
+        return Ok("已复制到剪贴板".into());
+    }
+    let Some(hwnd) = find_gemini_window() else {
+        return Ok("已复制到剪贴板（未检测到 Gemini 桌面端窗口）".into());
+    };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        if GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+            std::thread::sleep(Duration::from_millis(80));
+        } else {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    wait_modifiers_released(250);
+    if new_chat {
+        send_key_chord(&[VK_CONTROL, VK_SHIFT, VK_O]);
+        std::thread::sleep(Duration::from_millis(450));
+    }
+    send_key_chord(&[VK_SHIFT, VK_ESCAPE]);
+    std::thread::sleep(Duration::from_millis(70));
+    if send_key_chord(&[VK_CONTROL, VK_V]) {
+        Ok(if new_chat {
+            "已新开对话并贴入 Gemini".into()
+        } else {
+            "已自动聚焦输入框并贴入 Gemini".into()
+        })
+    } else {
+        Ok("已复制到剪贴板，请直接按 Ctrl+V".into())
+    }
+}
+
+#[cfg(not(windows))]
+fn paste_impl(_text: &str, _new_chat: bool, _paste: bool) -> Result<String, String> {
+    Err("当前平台不支持粘贴到 Gemini".into())
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> bool {
+    use win32::*;
+    unsafe {
+        let name = to_wide("Local\\GeminiBridgeDesktopTauriMutex");
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            let title = to_wide("Gemini Bridge");
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+            return false;
+        }
+        // 句柄保持打开状态，让互斥锁随进程存续
+        let _ = handle;
+        true
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> bool {
+    true
+}
+
+fn mention_prefix(connector_name: &str) -> String {
+    let clean = connector_name.trim().trim_start_matches('@').trim();
+    let name = if clean.is_empty() { "Gemini Bridge" } else { clean };
+    format!("@{name} ")
+}
+
+fn trigger_paste_mention(app: &AppHandle) {
+    let state = app.state::<RuntimeState>();
+    let cfg = state.cfg();
+    let text = mention_prefix(&cfg.connector_name);
+    let paste = cfg.paste_directly_into_gemini;
+    std::thread::spawn(move || {
+        let _ = paste_impl(&text, false, paste);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 窗口 / 托盘 / 通知辅助
+// ---------------------------------------------------------------------------
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn show_main_page(app: &AppHandle, page: &str) {
+    show_main(app);
+    let _ = app.emit("navigate", page);
+}
+
+fn save_window_geometry(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(size), Ok(pos)) = (win.inner_size(), win.outer_position()) else {
+        return;
+    };
+    let geom = format!("{}x{}+{}+{}", size.width, size.height, pos.x, pos.y);
+    if parse_geometry(&geom).is_none() {
+        return;
+    }
+    let state = app.state::<RuntimeState>();
+    let mut cfg = match state.config.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => return,
+    };
+    if cfg.window_geometry != geom {
+        cfg.window_geometry = geom;
+        let _ = persist_config(&cfg);
+        if let Ok(mut guard) = state.config.lock() {
+            *guard = cfg;
+        }
+    }
+}
+
+fn restore_window_geometry(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let state = app.state::<RuntimeState>();
+    let geom = state.cfg().window_geometry;
+    let Some((w, h, x, y)) = parse_geometry(&geom) else {
+        let _ = win.center();
+        return;
+    };
+    let mut max_w = 3840i64;
+    let mut max_h = 2160i64;
+    if let Ok(Some(monitor)) = win.primary_monitor() {
+        max_w = monitor.size().width as i64;
+        max_h = monitor.size().height as i64;
+    }
+    if (w as i64) > max_w || (h as i64) > max_h {
+        let _ = win.center();
+        return;
+    }
+    let cx = x.clamp(0, (max_w - w as i64).max(0) as i32);
+    let cy = y.clamp(0, (max_h - h as i64).max(0) as i32);
+    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+    let _ = win.set_position(tauri::PhysicalPosition::new(cx, cy));
+}
+
+fn register_hotkey_with_fallback(app: &AppHandle, state: &RuntimeState) -> bool {
+    let gs = app.global_shortcut();
+    let primary = state
+        .hotkey
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| hotkey_string());
+    let attempt = |key: &str| -> bool {
+        match gs.register(key) {
+            Ok(_) => true,
+            Err(_) => gs.is_registered(key),
+        }
+    };
+    if attempt(&primary) {
+        state.hotkey_registered.store(true, Ordering::SeqCst);
+        return true;
+    }
+    if primary == HOTKEY_STRING {
+        let fallback = "Alt+Shift+F9";
+        if attempt(fallback) {
+            if let Ok(mut g) = state.hotkey.lock() {
+                *g = fallback.to_string();
+            }
+            state.hotkey_fallback.store(true, Ordering::SeqCst);
+            state.hotkey_registered.store(true, Ordering::SeqCst);
+            return true;
+        }
+    }
+    state.hotkey_registered.store(false, Ordering::SeqCst);
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Tauri 命令
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn get_config(state: State<RuntimeState>) -> AppConfig {
+    state.cfg()
+}
+
+#[tauri::command]
+fn save_config(state: State<RuntimeState>, config: AppConfig) -> Result<AppConfig, String> {
+    let clean = persist_config(&config)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = clean.clone();
+    }
+    Ok(clean)
+}
+
+#[tauri::command]
+fn bridge_request(state: State<RuntimeState>, op: String, fields: Option<Value>) -> Result<Value, String> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("v".into(), json!(1));
+    obj.insert("op".into(), json!(op));
+    if let Some(Value::Object(map)) = fields {
+        for (k, v) in map {
+            obj.insert(k, v);
+        }
+    }
+    call_bridge(&state, &Value::Object(obj))
+}
+
+#[tauri::command]
+fn paste_to_gemini(text: String, new_chat: bool, paste: bool) -> Result<String, String> {
+    paste_impl(&text, new_chat, paste)
+}
+
+#[tauri::command]
+fn copy_clipboard(text: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if set_clipboard_text(&text) {
+            Ok(())
+        } else {
+            Err("写入系统剪贴板失败".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("当前平台不支持剪贴板".into())
+    }
+}
+
+#[tauri::command]
+fn open_external(target: String) -> Result<(), String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return Err("路径为空".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = if t.starts_with("http://") || t.starts_with("https://") {
+            let mut c = Command::new("rundll32.exe");
+            c.args(["url.dll,FileProtocolHandler", t]);
+            c
+        } else {
+            let mut c = Command::new("explorer.exe");
+            c.arg(t);
+            c
+        };
+        cmd.creation_flags(0x08000000);
+        cmd.spawn().map_err(|e| format!("打开失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台不支持".into())
+    }
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle, default_path: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
+        let mut dialog = app.dialog().file();
+        if let Some(p) = default_path {
+            let p = p.trim();
+            if !p.is_empty() {
+                dialog = dialog.set_directory(p);
+            }
+        }
+        match dialog.blocking_pick_folder() {
+            Some(picked) => match picked.into_path() {
+                Ok(path) => Ok(Some(path.to_string_lossy().to_string())),
+                Err(e) => Err(format!("无效的文件夹路径：{e}")),
+            },
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("文件夹选择失败：{e}"))?
+}
+
+#[tauri::command]
+fn get_system_status(state: State<RuntimeState>) -> Value {
+    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| hotkey_string());
+    json!({
+        "version": APP_VERSION,
+        "hotkeyRegistered": state.hotkey_registered.load(Ordering::SeqCst),
+        "hotkey": hk,
+        "hotkeyFallback": state.hotkey_fallback.load(Ordering::SeqCst),
+        "transport": "native_stdio"
+    })
+}
+
+#[tauri::command]
+fn set_hotkey_enabled(app: AppHandle, state: State<RuntimeState>, enabled: bool) -> Value {
+    let gs = app.global_shortcut();
+    let ok = if enabled {
+        if let Ok(mut g) = state.hotkey.lock() {
+            *g = hotkey_string();
+        }
+        state.hotkey_fallback.store(false, Ordering::SeqCst);
+        register_hotkey_with_fallback(&app, &state)
+    } else {
+        if let Ok(g) = state.hotkey.lock() {
+            let _ = gs.unregister(g.as_str());
+        }
+        let _ = gs.unregister("Alt+Shift+F9");
+        state.hotkey_registered.store(false, Ordering::SeqCst);
+        false
+    };
+    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| hotkey_string());
+    json!({
+        "hotkeyRegistered": ok,
+        "hotkey": hk,
+        "hotkeyFallback": state.hotkey_fallback.load(Ordering::SeqCst)
+    })
+}
+
+#[tauri::command]
+fn notify_if_hidden(app: AppHandle, title: String, body: String) -> bool {
+    let hidden = app
+        .get_webview_window("main")
+        .map(|w| !w.is_visible().unwrap_or(false))
+        .unwrap_or(true);
+    if hidden {
+        notify(&app, &title, &body);
+    }
+    hidden
+}
+
+#[tauri::command]
+fn notify_now(app: AppHandle, title: String, body: String) {
+    notify(&app, &title, &body);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+// ---------------------------------------------------------------------------
+// 应用入口
+// ---------------------------------------------------------------------------
+
+pub fn run() {
+    if !acquire_single_instance() {
+        std::process::exit(0);
+    }
+    let cfg = load_config_from_disk();
+    let initial = cfg.clone();
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let handle = app.clone();
+                        std::thread::spawn(move || trigger_paste_mention(&handle));
+                    }
+                })
+                .build(),
+        )
+        .manage(RuntimeState::new(cfg))
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            bridge_request,
+            paste_to_gemini,
+            copy_clipboard,
+            open_external,
+            pick_folder,
+            get_system_status,
+            set_hotkey_enabled,
+            notify_if_hidden,
+            notify_now,
+            quit_app
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            // 恢复窗口几何并显示
+            restore_window_geometry(&handle);
+            let minimized = std::env::args().any(|a| a == "--minimized");
+            if let Some(win) = app.get_webview_window("main") {
+                if minimized {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+
+                // 关闭窗口 → 保存几何并最小化到托盘
+                let handle_ev = handle.clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        save_window_geometry(&handle_ev);
+                        if let Some(w) = handle_ev.get_webview_window("main") {
+                            let _ = w.hide();
+                        }
+                        let state = handle_ev.state::<RuntimeState>();
+                        if !state.tray_hint_shown.swap(true, Ordering::SeqCst) {
+                            notify(
+                                &handle_ev,
+                                "Gemini Bridge 仍在后台运行",
+                                "点击托盘图标可重新打开；按 Alt+Shift+G 可继续贴 @。",
+                            );
+                        }
+                    }
+                });
+            }
+
+            // 全局热键：按配置注册（默认 Alt+Shift+G 被占用时自动回退到 Alt+Shift+F9）
+            if initial.hotkey_enabled {
+                let st = handle.state::<RuntimeState>();
+                register_hotkey_with_fallback(&handle, &st);
+            }
+            let active_hotkey = handle
+                .state::<RuntimeState>()
+                .hotkey
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| hotkey_string());
+
+            // 系统托盘
+            let show_item = MenuItem::with_id(app, "show", "显示 Gemini Bridge", true, None::<&str>)?;
+            let paste_item = MenuItem::with_id(app, "paste", format!("贴 @ 到 Gemini ({active_hotkey})"), true, None::<&str>)?;
+            let memory_item = MenuItem::with_id(app, "memory", "打开记忆管理", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "打开设置", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 Gemini Bridge", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &paste_item, &memory_item, &settings_item, &sep, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .tooltip(format!("Gemini Bridge v{APP_VERSION}"))
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "paste" => {
+                        let handle = app.clone();
+                        std::thread::spawn(move || trigger_paste_mention(&handle));
+                    }
+                    "memory" => show_main_page(app, "memory"),
+                    "settings" => show_main_page(app, "settings"),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            if win.is_visible().unwrap_or(false) {
+                                save_window_geometry(app);
+                                let _ = win.hide();
+                            } else {
+                                show_main(app);
+                            }
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
+            Ok(())
+        });
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("failed to build Gemini Bridge Desktop");
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<RuntimeState>() {
+                state.kill_bridge();
+            }
+        }
+    });
+}

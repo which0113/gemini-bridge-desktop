@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com;">
+  <title>Gemini Bridge</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="app-head">
+        <div class="app-mark">G</div>
+        <div class="app-title">
+          <div class="name">Gemini Bridge</div>
+          <div class="sub" id="sideStatus">桌面伴侣</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav" aria-label="主导航"></nav>
+      <div class="side-foot">
+        <div>Ctrl+1–5 切换页面</div>
+        <div>Ctrl+, 设置 · F5 刷新</div>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="scroll" id="scroll">
+        <div class="page" id="page"></div>
+      </div>
+      <div class="toast" id="toast" hidden>
+        <span class="glyph"></span><span class="msg"></span>
+      </div>
+    </main>
+  </div>
+  <div class="backdrop" id="backdrop" hidden>
+    <div class="dialog" id="dialog" role="dialog" aria-modal="true"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
