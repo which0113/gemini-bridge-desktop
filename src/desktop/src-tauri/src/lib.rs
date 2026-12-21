@@ -639,9 +639,9 @@ fn paste_impl(text: &str, new_chat: bool, paste: bool) -> Result<String, String>
     std::thread::sleep(Duration::from_millis(70));
     if send_key_chord(&[VK_CONTROL, VK_V]) {
         Ok(if new_chat {
-            "已新开对话并贴入 Gemini".into()
+            "已新开对话并粘贴到 Gemini".into()
         } else {
-            "已自动聚焦输入框并贴入 Gemini".into()
+            "已自动聚焦输入框并粘贴到 Gemini".into()
         })
     } else {
         Ok("已复制到剪贴板，请直接按 Ctrl+V".into())
@@ -846,6 +846,7 @@ fn set_caption_colors(hwnd: isize, dark: bool) {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, pv: *const core::ffi::c_void, size: u32) -> i32;
     }
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
@@ -856,7 +857,10 @@ fn set_caption_colors(hwnd: isize, dark: bool) {
         (0x00EE_E9E9, 0x001E_1C1C, 0x00EE_E9E9) // sidebar #e9e9ee, text #1c1c1e
     };
     let use_dark: i32 = if dark { 1 } else { 0 };
+    // DWMWCP_ROUND = 2：无边框自绘标题栏下保留 Windows 11 窗口圆角与系统阴影
+    let corner: i32 = 2;
     unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &use_dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const u32 as *const core::ffi::c_void, std::mem::size_of::<u32>() as u32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const core::ffi::c_void, std::mem::size_of::<u32>() as u32);
@@ -1147,7 +1151,7 @@ pub fn run() {
                             notify(
                                 &handle_ev,
                                 "Gemini Bridge 仍在后台运行",
-                                "点击托盘图标可重新打开；按 Alt+Shift+G 可继续贴 @。",
+                                "点击托盘图标可重新打开，或使用全局热键粘贴到 Gemini。",
                             );
                         }
                     }

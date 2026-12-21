@@ -14,6 +14,29 @@ const listen = (evt, cb) => {
   }
   return Promise.resolve();
 };
+function getAppWindow() {
+  try {
+    const w = TAURI.window;
+    return w && typeof w.getCurrentWindow === 'function' ? w.getCurrentWindow() : null;
+  } catch (_) {
+    return null;
+  }
+}
+async function syncWindowMaximized() {
+  const win = getAppWindow();
+  if (!win || typeof win.isMaximized !== 'function') return;
+  try {
+    const max = Boolean(await win.isMaximized());
+    const bar = document.getElementById('titlebar');
+    if (bar) bar.classList.toggle('maximized', max);
+    const btn = bar && bar.querySelector('[data-win-action="maximize"]');
+    if (btn) {
+      const label = max ? '向下还原' : '最大化';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
+  } catch (_) { /* ignore */ }
+}
 
 const HOTKEY_LABEL = 'Alt + Shift + G';
 const NAV_ITEMS = [
@@ -57,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.4.3', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -359,6 +382,7 @@ async function saveConnectorName(raw) {
     state.cfg = saved || merged;
     syncPageSig();
     if (state.cfg.connectorName === name) {
+      if (input) input.title = name;
       const hint = document.getElementById('connectorSaved');
       if (hint) {
         hint.textContent = '已保存';
@@ -517,12 +541,6 @@ function toast(text, tone = 'ok', duration = 2800) {
   const ms = tone === 'danger' ? Math.max(duration, 4500) : duration;
   state.toastTimer = setTimeout(hideToast, ms);
 }
-function popSlider(el) {
-  if (!el) return;
-  el.classList.remove('thumb-pop');
-  void el.offsetWidth;
-  el.classList.add('thumb-pop');
-}
 function hideToast() {
   const el = document.getElementById('toast');
   if (!el) return;
@@ -634,12 +652,12 @@ function openMemoryEditor(rec) {
     <h3 class="dialog-title" id="dialogTitle">${editing ? '编辑记忆' : '新建记忆'}</h3>
     <div class="dialog-body">
       <div class="form-field">
-        <label for="mTitle">标题</label>
-        <input class="input" id="mTitle" maxlength="120" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
+        <label for="mTitle">标题<span class="req" aria-hidden="true">*</span></label>
+        <input class="input" id="mTitle" maxlength="120" required aria-required="true" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
       </div>
       <div class="form-field">
-        <label for="mContent">正文</label>
-        <textarea class="input" id="mContent" rows="6" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
+        <label for="mContent">正文<span class="req" aria-hidden="true">*</span></label>
+        <textarea class="input" id="mContent" rows="4" required aria-required="true" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
       </div>
       <div class="form-grid">
         <div class="form-field">
@@ -650,8 +668,9 @@ function openMemoryEditor(rec) {
           </button>
         </div>
         <div class="form-field">
-          <label for="mProject">项目库</label>
-          <input class="input" id="mProject" placeholder="global" value="${esc(rec ? rec.project : 'global')}">
+          <label for="mProject">所属项目</label>
+          <input class="input" id="mProject" placeholder="global" aria-describedby="mProjectHint" value="${esc(rec ? rec.project : 'global')}">
+          <div class="field-hint" id="mProjectHint">global 为全局记忆，或填项目名。</div>
         </div>
       </div>
       <div class="form-field">
@@ -666,12 +685,14 @@ function openMemoryEditor(rec) {
     </div>
     <div class="dialog-actions">
       <button class="btn secondary sm" id="mCancel">取消</button>
-      <button class="btn primary sm" id="mSave">${editing ? '保存修改' : '保存记忆'}</button>
+      <button class="btn primary sm" id="mSave">保存</button>
     </div>`;
   backdrop.hidden = false;
   const errEl = dialog.querySelector('#mError');
   const saveBtn = dialog.querySelector('#mSave');
   const kindBtn = dialog.querySelector('#mKindBtn');
+  const titleEl = dialog.querySelector('#mTitle');
+  const contentEl = dialog.querySelector('#mContent');
   let saving = false;
   dialog.querySelector('#mCancel').onclick = () => hideModal(false);
   kindBtn.onclick = () => {
@@ -681,14 +702,27 @@ function openMemoryEditor(rec) {
       if (labelEl) labelEl.textContent = kindLabels[value] || value;
     });
   };
+  [titleEl, contentEl].forEach((el) => {
+    el.addEventListener('input', () => {
+      el.classList.remove('invalid');
+      if (errEl.textContent) errEl.textContent = '';
+    });
+  });
   const save = async () => {
     if (saving) return;
-    const titleEl = dialog.querySelector('#mTitle');
-    const contentEl = dialog.querySelector('#mContent');
     const title = titleEl.value.trim();
     const content = contentEl.value.trim();
-    if (!title) { errEl.textContent = '请填写记忆标题。'; titleEl.focus(); return; }
-    if (!content) { errEl.textContent = '请填写记忆正文。'; contentEl.focus(); return; }
+    const titleBad = !title;
+    const contentBad = !content;
+    titleEl.classList.toggle('invalid', titleBad);
+    contentEl.classList.toggle('invalid', contentBad);
+    if (titleBad || contentBad) {
+      errEl.textContent = titleBad && contentBad
+        ? '请填写标题和正文。'
+        : (titleBad ? '请填写标题。' : '请填写正文。');
+      (titleBad ? titleEl : contentEl).focus();
+      return;
+    }
     const project = dialog.querySelector('#mProject').value.trim() || 'global';
     const tags = dialog.querySelector('#mTags').value.trim();
     const refs = dialog.querySelector('#mRefs').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
@@ -708,7 +742,7 @@ function openMemoryEditor(rec) {
     } catch (e) {
       errEl.textContent = '保存失败：' + friendlyError(e, 'memory.save');
       saveBtn.disabled = false;
-      saveBtn.textContent = editing ? '保存修改' : '保存记忆';
+      saveBtn.textContent = '保存';
       saving = false;
     }
   };
@@ -719,8 +753,7 @@ function openMemoryEditor(rec) {
     });
   });
   setTimeout(() => {
-    const t = dialog.querySelector('#mTitle');
-    if (t) t.focus();
+    if (titleEl) titleEl.focus();
   }, 30);
 }
 
@@ -1054,7 +1087,7 @@ function overviewHTML() {
     title = '已连接';
     footer = `当前项目 ${projName}`;
   }
-  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
+  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">粘贴到 Gemini</button>`;
   let approvalsPreview = '';
   if (state.approvals.length) {
     approvalsPreview = `<div class="section-title">需要确认<span class="hint">${state.approvals.length > 1 ? `共 ${state.approvals.length} 项` : ''}</span></div>` +
@@ -1443,26 +1476,41 @@ function settingsHTML() {
   const vol = Math.max(0, Math.min(100, Number(c.soundVolume) || 0));
   const projectName = state.selectedProjectId || '未登记项目';
   return `${header}
-    <div class="section-title">连接</div>
-    <div class="card tight" id="connectorCard">
-      <div class="row">
-        <div class="row-left"><div class="row-title">连接器名称</div></div>
-        <div class="row-control">
-          <input class="input" id="connectorName" aria-label="连接器名称" style="width:170px" value="${esc(c.connectorName)}">
-          <span class="save-hint" id="connectorSaved" aria-live="polite"></span>
+    <div class="section-title">通用</div>
+    <div class="card tight" id="generalCard">
+      <div class="row" id="appearanceRow"><div class="row-left"><div class="row-title">外观</div></div>
+        <div class="row-control"><div class="seg" id="themeSeg" role="group" aria-label="外观">${themeOpts}</div></div></div>
+      <div class="row volume-row"><div class="row-left"><div class="row-title">提示音量</div></div>
+        <div class="row-control volume-control">
+          <button type="button" class="btn ghost sm" data-action="test-approval-sound">试听审批</button>
+          <button type="button" class="btn ghost sm" data-action="test-done-sound">试听完成</button>
+          <input class="slider" id="volumeSlider" type="range" min="0" max="100" step="1" aria-label="提示音量" value="${vol}" style="--val:${vol}%">
+          <span class="inline-label" id="volumeLabel">${vol}%</span>
         </div>
       </div>
+      ${toggleRow('自动粘贴到 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
+      ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
+      ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
     </div>
-    <div class="group-footer">连接器名称需与 Gemini 内的连接器一致。</div>
-    <div class="card tight" id="hotkeyCard">
-      <div class="row">
+    <div class="group-footer">「自动粘贴到 Gemini」关闭时，粘贴仅写入剪贴板。</div>
+    <div class="section-title">连接</div>
+    <div class="card tight" id="connectorCard">
+      <div class="row" id="hotkeyRow">
         <div class="row-left"><div class="row-title">全局热键</div></div>
         <div class="row-control">
           <button type="button" class="hotkey-recorder" id="hotkeyRecorder" data-action="record-hotkey" aria-label="录制全局热键" ${c.hotkeyEnabled ? '' : 'disabled'}><span id="hotkeyDisplay">${esc(displayHotkey(state.system.hotkey || 'Alt+Shift+G'))}</span></button>
           <button type="button" class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button>
         </div>
       </div>
+      <div class="row" id="connectorRow">
+        <div class="row-left"><div class="row-title">连接器名称</div></div>
+        <div class="row-control connector-control">
+          <input class="input connector-input" id="connectorName" maxlength="64" required aria-label="连接器名称" title="${esc(c.connectorName)}" value="${esc(c.connectorName)}">
+          <span class="save-hint" id="connectorSaved" aria-live="polite"></span>
+        </div>
+      </div>
     </div>
+    <div class="group-footer">连接器名称需与 Gemini 内的连接器一致。</div>
     <div class="section-title">项目</div>
     <div class="card tight">
       <div class="row">
@@ -1476,26 +1524,9 @@ function settingsHTML() {
       </div>
     </div>
     <div class="group-footer">当前项目用于首页展示与默认权限分组。可切换已登记项目，也可选择本机文件夹添加项目。</div>
-    <div class="section-title">通用</div>
-    <div class="card tight">
-      ${toggleRow('直接粘贴进 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
-      ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
-      ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
-      ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
-      <div class="row"><div class="row-left"><div class="row-title">外观</div></div>
-        <div class="row-control"><div class="seg" id="themeSeg" role="group" aria-label="外观">${themeOpts}</div></div></div>
-      <div class="row volume-row"><div class="row-left"><div class="row-title">提示音量</div></div>
-        <div class="row-control volume-control">
-          <button type="button" class="btn ghost sm" data-action="test-approval-sound">试听审批</button>
-          <button type="button" class="btn ghost sm" data-action="test-done-sound">试听完成</button>
-          <input class="slider" id="volumeSlider" type="range" min="0" max="100" step="1" aria-label="提示音量" value="${vol}" style="--val:${vol}%">
-          <span class="inline-label" id="volumeLabel">${vol}%</span>
-        </div>
-      </div>
-    </div>
-    <div class="group-footer">「直接粘贴进 Gemini」关闭时，贴 @ 仅写入剪贴板。</div>
     <div class="section-title">软件更新</div>
     <div class="card update-card ${hasUpd ? 'warn' : ''}">
+      ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
       <div class="update-row">
         <div><div class="card-title">版本与更新</div><div class="update-line ${updCls}">${esc(updTxt)}</div></div>
         <div class="row-control">
@@ -1884,6 +1915,21 @@ async function handleAction(action, el) {
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
+  const titlebar = document.getElementById('titlebar');
+  if (titlebar) {
+    titlebar.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-win-action]');
+      if (!btn) return;
+      const win = getAppWindow();
+      if (!win) return;
+      try {
+        if (btn.dataset.winAction === 'minimize') await win.minimize();
+        else if (btn.dataset.winAction === 'maximize') { await win.toggleMaximize(); await syncWindowMaximized(); }
+        else if (btn.dataset.winAction === 'close') await win.close();
+      } catch (_) { /* ignore */ }
+    });
+  }
+  syncWindowMaximized();
   document.getElementById('nav').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-page]');
     if (btn) go(btn.dataset.page);
@@ -1922,6 +1968,7 @@ function bindEvents() {
       renderMemoryList(false);
     } else if (t.id === 'connectorName') {
       clearTimeout(state.connectorTimer);
+      t.title = t.value;
       const hint = document.getElementById('connectorSaved');
       if (hint) hint.classList.remove('show');
       state.connectorTimer = setTimeout(() => { saveConnectorName(t.value); }, 550);
@@ -1955,9 +2002,6 @@ function bindEvents() {
       moveSegFocus(segBtn, e.key);
       return;
     }
-    if (e.target && e.target.id === 'volumeSlider' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
-      popSlider(e.target);
-    }
     if (e.target && e.target.id === 'connectorName') {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -1966,6 +2010,7 @@ function bindEvents() {
       } else if (e.key === 'Escape') {
         clearTimeout(state.connectorTimer);
         e.target.value = state.cfg.connectorName;
+        e.target.title = state.cfg.connectorName;
         e.target.blur();
       }
     } else if (e.target && e.target.id === 'memSearch' && e.key === 'Escape') {
@@ -1973,9 +2018,6 @@ function bindEvents() {
       state.memory.search = '';
       renderMemoryList(false);
     }
-  });
-  pageEl.addEventListener('pointerdown', (e) => {
-    if (e.target && e.target.matches && e.target.matches('input[type="range"].slider')) popSlider(e.target);
   });
   document.addEventListener('mousedown', (e) => {
     if (!state.hotkeyRecording) return;
@@ -2045,6 +2087,7 @@ function bindEvents() {
       document.querySelectorAll('.seg').forEach((seg) => positionSegThumb(seg, true));
       const nav = document.getElementById('nav');
       if (nav) positionNavThumb(nav, true);
+      syncWindowMaximized();
     });
   });
   listen('navigate', (event) => {

@@ -1,61 +1,82 @@
-# Gemini Bridge Desktop —— 独立项目
+# Gemini Bridge Desktop
 
-这是整套方案的完整副本：本地 MCP 后端、固定域名的 Cloudflare 隧道，以及一个基于 **Tauri 2 + WebView2** 的 Apple HIG 风格桌面伴侣程序（取代了早期吸附在 Gemini 窗口上的「灵动岛」和过渡期使用的 Tkinter 窗口）。
+本地 MCP 后端、固定域名 Cloudflare 隧道，以及一个基于 **Tauri 2 + WebView2** 的 Windows 桌面伴侣程序（Apple HIG 风格界面，取代早期的灵动岛与 Tkinter 过渡版本）。
 
-所有需要的东西都在这里，仓库中不含任何密钥。
+仓库不包含任何密钥；`tools/` 下的大体积二进制不入库（见「目录结构」说明）。
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| `README.md`（本文件） | 项目总览、架构、部署、构建与配置说明 |
+| `docs/ui-spec.md` | 界面与交互规范（标题栏、布局、色彩、文案、控件与无障碍） |
+| `src/desktop/README.md` | 桌面端开发文档（目录、命令、运行时行为、自测清单） |
+| `src/backend/使用说明（先看我）.md` | 后端整合包使用说明 |
+
+## 核心特性
+
+- **Tauri 2 + WebView2**：Rust 核心，安装包约 1.3 MB；界面运行在系统 WebView2 中，不依赖 Python GUI 环境。
+- **五页导航**：首页、审批、记忆、权限、设置；左侧导航带滑动选中指示条。
+- **44px 自定义标题栏**：与应用侧栏同色，随浅色/深色/跟随系统同步；支持拖动、双击最大化与最小化/最大化/关闭。
+- **系统托盘常驻**：关闭窗口即最小化到托盘；托盘菜单为「显示主页面 / 记忆管理 / 设置 / 退出」；新审批与关闭到托盘时弹出系统通知。
+- **全局热键**：设置页可录制（默认 `Alt + Shift + G`，被占用时自动回退 `Alt + Shift + F9`，`GB_HOTKEY` 环境变量优先）；热键触发「粘贴到 Gemini」。
+- **记忆管理**：搜索、记忆/快照/项目包分段切换、新建/编辑/删除、注入当前或新对话、打开记忆文件夹、自动防失忆开关、`/compact` 存档。
+- **权限策略**：完全自动审批开关与按项目逐项权限（允许/询问/禁止）；开启完全自动审批后，修改任意项目权限会自动关闭它。
+- **软件更新**：通过 GitHub Releases API 检查更新，发现新版本时打开下载页由用户手动安装。
+- **单实例与几何记忆**：重复启动唤起已有窗口；关闭时保存窗口大小与位置并在下次启动恢复。
 
 ## 目录结构
 
-```
+```text
 gemini-bridge-desktop/
-├── README.md                  本文件
+├── README.md                       项目总览（本文件）
+├── docs/
+│   └── ui-spec.md                  界面与交互规范
 ├── src/
-│   ├── desktop/               Gemini Bridge Desktop v0.4.3（Tauri 2：Rust 核心 + 原生 WebView2 前端）
-│   │   ├── package.json       Tauri CLI 脚本（npm run build）
-│   │   ├── web/               前端：index.html / styles.css / app.js（无框架，调用 Tauri 注入的 window.__TAURI__）
-│   │   └── src-tauri/         Rust 核心：窗口、托盘、全局热键、剪贴板、Native Host 桥、配置持久化
-│   └── backend/               Gemini Bridge Plus v0.1.6-plus.12 整合包
+│   ├── desktop/                    Gemini Bridge Desktop v0.5.0（Tauri 2 + WebView2）
+│   │   ├── package.json            Tauri CLI 脚本
+│   │   ├── web/                    无框架前端：index.html / styles.css / app.js
+│   │   ├── src-tauri/              Rust 核心：窗口、托盘、热键、剪贴板、Native Host 桥
+│   │   └── README.md               桌面端开发文档
+│   └── backend/                    Gemini Bridge Plus v0.1.6-plus.12 后端整合包
 ├── config/
-│   ├── GeminiBridgeMCPService.xml          当前运行配置（绝对路径，供参考）
-│   └── GeminiBridgeMCPService.xml.template 可移植模板（%BASE%）
+│   ├── GeminiBridgeMCPService.xml           当前运行配置（绝对路径，供参考）
+│   └── GeminiBridgeMCPService.xml.template  可移植模板（%BASE%）
 ├── scripts/
-│   ├── install-services.bat   安装两个 Windows 服务（需管理员）
-│   ├── build-installer.bat    构建发布版并生成 NSIS 安装程序
-│   ├── start-app.bat          启动 / 最小化启动 / 停止 / 查看状态 / 重启桌面程序
-│   ├── setup-cloudflare.py    通过 Cloudflare API 配置 DNS 与 ingress
-│   └── verify.bat             检查服务、端口、公网端点
-├── tools/
-│   ├── cloudflared.exe        Cloudflare 隧道客户端（单文件，不入库，见下方说明）
-│   ├── winsw-x64.exe          Python 后端的 Windows 服务包装器（不入库）
-│   └── cloudflared.log        运行日志示例
-└── docs/
+│   ├── install-services.bat        安装两个 Windows 服务（需管理员）
+│   ├── build-installer.bat         构建发布版并生成 NSIS 安装程序
+│   ├── start-app.bat               启动 / 最小化启动 / 停止 / 查看状态 / 重启
+│   ├── setup-cloudflare.py         通过 Cloudflare API 配置 DNS 与 ingress
+│   └── verify.bat                  检查服务、端口、公网端点
+└── tools/                          运行辅助二进制（不入库）
 ```
 
-> **tools/ 下的两个 exe 没有提交到 git**（cloudflared.exe 53MB、winsw-x64.exe 18MB，超出 GitHub 建议体积）。需要时手动下载放到 `tools/`：
-> - cloudflared.exe：<https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe>
-> - winsw-x64.exe：<https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe>（下载后改名为 `winsw-x64.exe`）
->
-> 已安装环境里这两份已经在 `%LOCALAPPDATA%\GeminiBridge\install\bin\cloudflared.exe` 和 `%LOCALAPPDATA%\GeminiBridge\winsw\GeminiBridgeMCPService.exe`，日常运行不依赖 `tools/`。
+`tools/` 下的 `cloudflared.exe` 与 `winsw-x64.exe` 体积超过 GitHub 建议限制，不提交到 git。需要时手动下载：
 
-## 架构
+- cloudflared：<https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe>
+- WinSW：<https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe>（重命名为 `winsw-x64.exe`）
 
-```
+已部署环境通常已将它们安装到 `%LOCALAPPDATA%\GeminiBridge\install\bin\cloudflared.exe` 与 `%LOCALAPPDATA%\GeminiBridge\winsw\GeminiBridgeMCPService.exe`，日常运行不依赖仓库内的 `tools/`。
+
+## 系统架构
+
+```text
 Gemini 桌面端
-   |  @Gemini Bridge  （MCP 连接器）
-   v
+   │  @Gemini Bridge（MCP 连接器）
+   ▼
 https://<你的域名>/mcp
-   |  Cloudflare 边缘  （CNAME -> <tunnel-id>.cfargotunnel.com）
-   v
-cloudflared.exe  （服务：GeminiBridgeCFService）
-   |  tunnel ingress：域名 -> http://localhost:47645
-   v
-gemini_bridge.cli serve  （服务：GeminiBridgeMCPService）
-   |  本地工具：文件、命令、记忆库、浏览器
-   v
-Gemini Bridge Desktop 桌面程序（src/desktop：Tauri 2 + WebView2）
-   |  Rust 后端通过 Native Host（4 字节长度前缀的 stdio JSON）调用 control.sqlite3 / 后端 CLI
-   v
-五页导航 + 系统托盘 + 全局热键 + 桌面通知
+   │  Cloudflare 边缘（CNAME -> <tunnel-id>.cfargotunnel.com）
+   ▼
+cloudflared.exe（服务：GeminiBridgeCFService）
+   │  tunnel ingress：域名 -> http://localhost:47645
+   ▼
+gemini_bridge.cli serve（服务：GeminiBridgeMCPService）
+   │  本地工具：文件、命令、记忆库、浏览器
+   ▼
+Gemini Bridge Desktop（src/desktop：Tauri 2 + WebView2）
+   │  Rust 通过 Native Host（4 字节长度前缀 stdio JSON）调用 control.sqlite3
+   ▼
+五页界面 + 系统托盘 + 全局热键 + 桌面通知
 ```
 
 两个 Windows 服务开机自启、失败自动重启：
@@ -63,170 +84,164 @@ Gemini Bridge Desktop 桌面程序（src/desktop：Tauri 2 + WebView2）
 | 服务 | 作用 |
 |---|---|
 | `GeminiBridgeCFService` | cloudflared 隧道，token 位于 `C:\ProgramData\cloudflared\token` |
-| `GeminiBridgeMCPService` | Python MCP 后端，端口 47645（WinSW 包装） |
+| `GeminiBridgeMCPService` | Python MCP 后端，监听端口 47645（WinSW 包装） |
 
-## 桌面程序（Tauri 2 + WebView2）
+## 桌面端界面
 
-选择 Tauri 2 而不是 Electron/Tkinter 的原因：安装包只带一个几 MB 的 Rust 可执行文件，界面直接使用系统自带的 WebView2（Windows 10/11 默认已安装），可以自由做出精确的圆角、阴影、动画与完整的 Apple HIG 视觉体系，同时不依赖 Python GUI 环境。
-
-### 界面
-
-常规可缩放桌面窗口，左侧边栏五个页面，右侧为可滚动分组卡片：
+常规可缩放窗口（默认 880×600，最小 760×540），左侧五页导航，右侧为可滚动卡片列表：
 
 | 页面 | 用途 |
 |---|---|
-| **首页** | 连接状态、醒目主操作「贴 @ 到 Gemini」、当前项目脚注、待审批/调用/记忆三项统计、待审批预览、最近工具活动 |
-| **审批** | 当前全部待确认的本机操作卡片：风险徽标、操作与目标路径、允许一次 / 允许全部 / 拒绝 |
-| **记忆** | 搜索 + 记忆 / 快照 / 项目包分段切换、一键注入或新对话注入、打开可视化记忆管理台、自动防失忆开关、更改记忆库位置、/compact 存档 |
-| **权限** | 完全自动审批总开关（无底色，与「本次运行已自动放行 N 次 / 恢复默认询问策略」同一行）与按项目逐项权限（只读/写入/回收站/命令/推送/全机读写/内置浏览器）；开启完全自动审批后，修改任意项目权限会自动关闭它 |
-| **设置** | 连接器名称（独立卡片，输入停顿或失焦后自动保存，无需保存按钮，说明小字置于卡片底部）、全局热键录制与开关（独立卡片）、当前项目（选择已登记项目或用文件夹添加）、通用开关、外观、提示音量与试听、软件更新、退出应用。iOS 设置风格：极简列表 + 分组脚注 |
+| **首页** | 连接状态、主按钮「粘贴到 Gemini」、当前项目脚注、待审批/近期工具调用/记忆三项统计、待审批预览、最近活动 |
+| **审批** | 待确认本机操作卡片：风险徽标、操作与目标路径、允许一次 / 允许全部 / 拒绝 |
+| **记忆** | 搜索 + 记忆 / 快照 / 项目包切换、注入当前或新对话、记忆文件夹、自动防失忆开关、更改位置、`/compact 存档` |
+| **权限** | 完全自动审批开关（与自动放行计数、恢复默认询问策略同一区域）与按项目逐项权限；变更权限会自动关闭完全自动审批 |
+| **设置** | 通用（外观、提示音量、自动粘贴到 Gemini、提示音开关）→ 连接（全局热键、连接器名称）→ 项目（当前项目）→ 软件更新（自动检查更新、版本与更新）→ 关于 |
 
-交互特性：
+主要交互约定（完整规范见 `docs/ui-spec.md`）：
 
-- **关闭窗口 = 最小化到系统托盘**，程序继续后台常驻接收审批与热键；从托盘右键「退出 Gemini Bridge」或设置页「退出应用」才彻底退出。
-- **全局热键录制**：默认 `Alt + Shift + G`；点击设置页的快捷键控件后直接按下组合键即可录制（Esc 取消，失败自动保留原热键），字体与普通输入一致；默认热键被占用时自动回退 `Alt + Shift + F9`；也可用 `GB_HOTKEY` 环境变量锁定。
-- **当前项目**：可在设置页切换已登记项目，或选择本机文件夹添加项目；选择会持久化到 `currentProject`，并同步首页脚注与权限页默认项目。
-- **自动防失忆默认关闭**：后端默认值改为 `false`，避免切换失败影响会话；开启后失败会回滚并提示。
-- **系统托盘**：左键切换窗口显隐；右键菜单为「显示主页面 / 记忆管理 / 设置 / 退出」；新审批到达或关闭到托盘时弹出系统通知。
-- **键盘可访问性**：`Ctrl+1`–`Ctrl+5` 切换页面、`Ctrl+,` 打开设置、`F5` 刷新、`Esc` 退出搜索/关闭对话框；对话框内焦点循环、关闭后焦点归还触发按钮；分段控件支持方向键切换；统一的键盘焦点环。
-- **内联状态与友好错误**：记忆页首次加载显示「正在读取记忆…」，读取失败时在页面内给出中文原因与「重试」按钮（不暴露原始英文异常）；已有数据刷新失败时保留旧数据并显示可重试的错误条；连接建立前显示「正在连接」而不是误报未连接。
-- **提示与反馈**：提示条固定在窗口顶部并相对整个软件水平居中，只保留文字与语义色；仅需要反馈的动作（刷新/重新连接、保存、注入、删除、热键录制、添加项目、失败等）才弹提示，开关/主题/音量/权限切换等自解释操作不打扰；音量滑块拇指点击时内环收缩，不缩放整个球体；说明小字统一使用句号，不使用分号或间隔点。
-- **无障碍偏好**：遵循系统「减少动态效果」与「增强对比度」设置；所有常见控件都有可见焦点与可读标签。
-- **外观**：默认跟随 Windows 浅色 / 深色模式，也可手动切换；原生标题栏同步应用主题；统一行高，避免中文字符底部被裁切。
-- **连续曲率圆角**：采用 CSS `corner-shape: squircle` 还原 iOS 式连续曲率（旧内核自动回退为普通圆角），半径统一为 10 / 14 / 22 px；主内容面板四角与卡片一致为 14px 连续圆角。
-- **自适应窗口**：窗口可从 640×480 自由缩放；窄窗口侧栏自动收为图标栏，页面卡片/表单/按钮自动换行；记忆编辑对话框限高并内部滚动、操作按钮固定可见，文本框不再可拖拽拉伸。
-- **流畅动效**：左侧 tab 选中滑块 0.28s 位移、页面切换淡入、记忆页签滑块 + 列表淡入、自定义 iOS 弹出选择器、滑块已填充轨道与小球回弹；页签/策略/开关切换不整页重建，轮询不重建导航。
-- **单实例**：重复启动不会出现多个窗口，而是把已有窗口唤到前台。
-- **窗口尺寸**：默认以 880×600 打开（最小 760×540），窄屏自动收为图标栏，对话框限高并内部滚动；关闭时保存大小与位置，下次启动恢复（自动钳制到最小尺寸）。
-- **原生标题栏**：背景色与侧栏（tab 区）一致，随浅色/深色/跟随系统同步；侧栏不再重复显示 Logo 与品牌名称，连接状态固定在侧栏底部（图标栏下仅显示状态点）。
-- **软件更新**：检查更新真实调用 GitHub Releases API，发现新版本时打开下载页手动安装（不做静默安装）。
-- 首次启动不弹窗打扰（窗口初始隐藏，由托盘或再次启动唤出）；支持 `--minimized` 以最小化方式启动。
+- **标题栏**：44px 无边框自绘标题栏，左侧应用名，右侧最小化/最大化/关闭；关闭即隐藏到托盘。
+- **设置页**：
+  - 「通用」位于最上方，其中「外观」为第一行；「自动检查更新」位于「软件更新」卡片顶部。
+  - 「连接」为单张卡片：全局热键在上，连接器名称在下；连接器输入框右对齐、内容居中、超长省略，输入停顿约 0.55 秒或失焦自动保存（Esc 还原，内联提示「已保存」）；卡片底部保留连接器说明小字。
+- **文案**：首页主按钮为「粘贴到 Gemini」，设置开关为「自动粘贴到 Gemini」；说明小字统一使用句号，不使用分号或间隔点。
+- **记忆弹窗**：宽度 440px、布局更紧凑；标题与正文必填（`*` 标记，空值标红并聚焦缺失项）；正文高度约 72px；主按钮文案为「保存」；项目字段名为「所属项目」，默认 `global` 并附说明。
+- **音量滑块**：沿用 Apple HIG 基线样式——蓝色已填充轨道、22px 白色圆形拇指、悬停/按压缩放与统一焦点环。
+- **反馈与错误**：顶部居中提示条只保留文字与语义色；自解释操作不打扰；记忆读取失败时在页内显示中文原因与重试按钮。
+- **无障碍**：`Ctrl+1`–`5` 切页、`Ctrl+,` 打开设置、`F5` 刷新、`Esc` 关闭对话框/清空搜索；对话框焦点陷阱与焦点归还；支持减少动态效果与增强对比度。
 
-### 配置文件
+## 配置文件
 
-`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`：
+桌面端配置位于 `%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`：
 
-| 字段 | 说明 |
-|---|---|
-| `connectorName` | 连接器名称，默认 `Gemini Bridge`，决定贴入内容 `@<名称> ` |
-| `theme` | `system` / `light` / `dark` |
-| `soundEnabled` / `soundVolume` / `taskDoneSound` | 提示音相关 |
-| `hotkeyEnabled` | 是否注册全局热键 |
-| `pasteDirectlyIntoGemini` | 贴 @ 时是否直接送入 Gemini 窗口 |
-| `autoApproveAll` | 完全自动审批 |
-| `contextLimitTokens` | 上下文上限估算 |
-| `bridgeStateDir` | 后端状态目录（默认 `%LOCALAPPDATA%\GeminiBridge`） |
-| `windowGeometry` | 上次窗口几何 `WxH+X+Y` |
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `connectorName` | `Gemini Bridge` | 连接器名称，决定粘贴前缀 `@<名称> `，最长 64 字符 |
+| `theme` | `auto` | `auto` / `light` / `dark` |
+| `soundEnabled` | `true` | 待审批时播放提示音 |
+| `taskDoneSound` | `true` | 任务完成时播放提示音 |
+| `soundVolume` | `80` | 提示音量（0–100） |
+| `autoCheckUpdates` | `true` | 自动检查更新 |
+| `hotkeyEnabled` | `true` | 是否注册全局热键 |
+| `hotkey` | `Alt+Shift+G` | 全局热键组合（由设置页录制/保存） |
+| `pasteDirectlyIntoGemini` | `true` | 自动粘贴到 Gemini；关闭时仅写入剪贴板 |
+| `autoApproveAll` | `false` | 完全自动审批 |
+| `contextLimitTokens` | `256000` | 上下文上限估算 |
+| `bridgeStateDir` | 空 | 后端状态目录，空则使用 `%LOCALAPPDATA%\GeminiBridge` |
+| `currentProject` | 空 | 当前项目 ID，空则使用默认项目 |
+| `windowGeometry` | 空 | 上次窗口几何，格式 `WxH+X+Y`（物理像素） |
 
-## 从零安装
+其他状态位置：
 
-### 1. 后端
+- 后端状态（记忆、检查点、审批）：`%LOCALAPPDATA%\GeminiBridge`
+- 桌面端 WebView2 数据：`%LOCALAPPDATA%\com.geminibridge.desktop\EBWebView`
+- 隧道 token：`C:\ProgramData\cloudflared\token`
 
-把 `src/backend/` 解压到 `%LOCALAPPDATA%\GeminiBridge`，运行其中的
-`scripts/setup-friend.ps1`（提示安装目录时直接回车用默认值）。
-脚本会创建 `install\venv`，并安装后端及 `machine`、`web` 两个插件。
+以上目录均不在本仓库内。
 
-如果已有 venv，可直接用 `pip install -e` 安装三个本地包：
+## 部署与安装
 
-```
+### 1. 部署后端
+
+将 `src/backend/` 解压到 `%LOCALAPPDATA%\GeminiBridge`，运行其中的 `scripts/setup-friend.ps1`（安装目录直接回车使用默认值）。脚本会创建 `install\venv` 并安装后端及 `machine`、`web` 插件。
+
+已有 venv 时可手动安装三个本地包：
+
+```bat
 %LOCALAPPDATA%\GeminiBridge\install\venv\Scripts\python.exe -m pip install --no-build-isolation -e <backend>
 ```
 
-然后执行 `gemini-bridge init` 和 `gemini-bridge install-host`。
+随后执行 `gemini-bridge init` 与 `gemini-bridge install-host`。
 
-### 2. Cloudflare 隧道
+### 2. 配置 Cloudflare 隧道
 
-安装隧道程序，并把 token 放到服务使用的路径：
-
-```
-copy tools\cloudflared.exe  %LOCALAPPDATA%\GeminiBridge\install\bin\cloudflared.exe
+```bat
+copy tools\cloudflared.exe %LOCALAPPDATA%\GeminiBridge\install\bin\cloudflared.exe
 mkdir C:\ProgramData\cloudflared
-copy <你的token文件>  C:\ProgramData\cloudflared\token
+copy <token文件> C:\ProgramData\cloudflared\token
 ```
 
-不用网页控制台、直接创建/更新 DNS 记录和 ingress 规则：
+直接用 API 配置 DNS 与 ingress（token 需具备 `Zone:DNS:Edit` 与 `Cloudflare Tunnel:Edit`）：
 
-```
-set CF_API_TOKEN=<具有 Zone:DNS:Edit + Cloudflare Tunnel:Edit 权限的token>
+```bat
+set CF_API_TOKEN=<token>
 python scripts\setup-cloudflare.py --account ACCOUNT_ID --zone ZONE_ID --tunnel TUNNEL_ID --host gemini.example.com --port 47645
 ```
 
-### 3. Windows 服务（管理员）
+### 3. 安装 Windows 服务（管理员）
 
-```
+```bat
 scripts\install-services.bat
 ```
 
-该脚本用 WinSW 安装 `GeminiBridgeMCPService`（使用 `config\GeminiBridgeMCPService.xml`），
-用 `sc create` 安装 `GeminiBridgeCFService`，两者都设为 Automatic。
+脚本通过 WinSW 安装 `GeminiBridgeMCPService`，通过 `sc create` 安装 `GeminiBridgeCFService`，两者均设为自动启动。
 
-如果装到了非默认目录，把 `config/GeminiBridgeMCPService.xml.template`
-复制到 `<安装根目录>\winsw\GeminiBridgeMCPService.xml`，替换 `YOUR_DOMAIN`，
-并把 `tools\winsw-x64.exe` 在该目录下改名为 `GeminiBridgeMCPService.exe`。
+非默认安装目录时：把 `config\GeminiBridgeMCPService.xml.template` 复制为 `<安装根目录>\winsw\GeminiBridgeMCPService.xml`，替换 `YOUR_DOMAIN`，并将 `tools\winsw-x64.exe` 重命名为 `GeminiBridgeMCPService.exe`。
 
-### 4. 在 Gemini 里配对连接器
+### 4. 在 Gemini 中配对连接器
 
 Gemini 桌面端：设置 → Connectors → `+ Custom`
 
 - 名称：`Gemini Bridge`
 - 地址：`https://<你的域名>/mcp`
 
-用后端整合包里的 `配对与修复.bat`（选 1）完成 OAuth 配对码。
-之后在输入框输入 `@Gemini Bridge` 能看到工具即表示打通。
+使用后端整合包中的 `配对与修复.bat`（选项 1）完成 OAuth 配对；在输入框输入 `@Gemini Bridge` 可看到工具即表示打通。
 
-### 5. 构建并安装桌面程序
+### 5. 构建并安装桌面端
 
-构建机需要：Rust 工具链、Node.js 22+、MSVC Build Tools（C++ 工作负载）与 Windows SDK。
-`scripts\build-installer.bat` 顶部已写好本机的 `VCROOT` / `SDKROOT` / `SDKVER`，换机器时按需修改：
+构建机依赖：Rust 工具链、Node.js 22+、MSVC Build Tools（C++ 工作负载）、Windows SDK。`scripts\build-installer.bat` 顶部预置了 `VCROOT` / `SDKROOT` / `SDKVER`，换机器时按本机路径调整。
 
-```
+```bat
 scripts\build-installer.bat
 ```
 
-脚本会执行 `npm install` 与 `npx tauri build`，产物为：
+脚本执行 `npm install` 与 `npx tauri build`，产物：
 
 - 可执行文件：`src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe`
-- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.4.3_x64-setup.exe`
+- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.5.0_x64-setup.exe`
 
-安装包按当前用户安装（无需管理员），自动安装 WebView2 运行时（若缺失）。也可以直接运行 `src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe` 免安装使用。
+NSIS 安装包按当前用户安装（无需管理员），缺少 WebView2 时自动安装运行时。也可直接运行发布版 exe 免安装使用。
 
-开发调试：
+开发调试命令（在 `src\desktop` 下）：
 
-```
-cd src\desktop
-npm run dev             # 热重载开发
-npm run build           # 构建发布版 + 安装包
-```
-
-### 6. 启动桌面程序
-
-```
-scripts\start-app.bat               启动窗口（已在运行则唤到前台）
-scripts\start-app.bat start-minimized  最小化启动（不显示窗口，仅托盘）
-scripts\start-app.bat status        查看是否在运行
-scripts\start-app.bat stop          强制停止
-scripts\start-app.bat restart       重启
+```bat
+npm run dev            热重载开发
+npm run build          构建发布版与安装包
+npm run build:debug    仅构建 debug 可执行文件
 ```
 
-也可以直接运行安装后的 `gemini-bridge-desktop.exe --minimized`（适合开机自启）。
-桌面程序只是界面伴侣——关掉它不影响 MCP 后端和隧道。
+### 6. 启动桌面端
+
+```bat
+scripts\start-app.bat                 启动窗口（已在运行则唤到前台）
+scripts\start-app.bat start-minimized 最小化启动（仅驻留托盘）
+scripts\start-app.bat status          查看运行状态
+scripts\start-app.bat stop            停止进程
+scripts\start-app.bat restart         重启
+```
+
+安装后可直接运行 `gemini-bridge-desktop.exe --minimized`（适合开机自启）。桌面程序只是界面伴侣，关闭它不影响 MCP 后端与隧道。
 
 ## 验证
 
-```
+```bat
 scripts\verify.bat
 ```
 
-预期结果：两个服务 RUNNING、端口 47645 LISTENING、`/mcp` 返回 405、OAuth 元数据返回 200。
+预期：两个服务 `RUNNING`、端口 47645 `LISTENING`、`/mcp` 返回 405、OAuth 元数据返回 200。
 
-桌面程序可执行文件存在与会话连通性可在程序「概览」页直接查看（连接状态、后端版本、活动记录）。
+桌面端内可在「首页」查看连接状态、后端版本与最近活动；完整前端自测项见 `src/desktop/README.md`。
+
+## 维护约定
+
+- 修改界面或交互时同步更新 `docs/ui-spec.md` 与相关 README，保持文档与实现一致。
+- 不提交密钥、token、`tools/` 二进制、`src-tauri/target/`、`src-tauri/gen/`、`node_modules/`（已在 `.gitignore` 忽略）。
+- `src/desktop/src-tauri/capabilities/default.json` 采用最小权限原则；新增窗口 API 时只追加必要权限。
+- 后端推荐 Python 3.11/3.12（Python 3.14 实测可用）；大文件依赖优先使用官方 PyPI 源。
 
 ## 注意事项
 
-- 后端推荐 Python 3.11/3.12；实际测试中 3.14 也可用。
-- 对于 Pillow、pywin32 这类大文件，官方 PyPI 源比镜像更稳定。
-- 不要把 API token 和隧道 token 放进本仓库。它们分别放在环境变量和
-  `C:\ProgramData\cloudflared\token` 中。
-- 后端状态（记忆、检查点、审批）位于 `%LOCALAPPDATA%\GeminiBridge`，桌面程序配置位于
-  `%LOCALAPPDATA%\GeminiBridgeDesktop`，都不在本项目目录。
-- `src-tauri/target/`、`src-tauri/gen/`、`node_modules/` 已在 `.gitignore` 中忽略，不会进入仓库。
+- 托盘菜单退出项为「退出」；关闭窗口仅隐藏到托盘，保存窗口大小与位置。
+- 若全局热键被其他程序占用，会自动回退到 `Alt + Shift + F9`；设置页录制失败会保留原热键并给出提示。
+- 自动防失忆默认关闭，开启失败会回滚状态。
+- 软件更新为「检查 + 打开下载页」，不会静默下载安装。
