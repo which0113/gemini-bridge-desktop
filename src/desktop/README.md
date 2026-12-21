@@ -56,7 +56,7 @@ npm run build:debug        仅构建 debug 可执行文件
 产物：
 
 - 可执行文件：`src-tauri/target/release/gemini-bridge-desktop.exe`
-- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.0_x64-setup.exe`
+- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.1_x64-setup.exe`
 
 运行与调试（仓库根目录）：
 
@@ -69,7 +69,7 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 ## 运行时行为
 
 - **窗口**：默认 880×600，最小 760×540；`decorations: false` + 自绘 44px 标题栏，`shadow: true` 保留系统阴影，并通过 DWM `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND` 保留 Windows 11 圆角。
-- **标题栏**：左侧显示「Gemini Bridge」；右侧最小化 / 最大化（还原）/ 关闭；空白区域支持拖动与双击最大化（Tauri `data-tauri-drag-region="deep"`）。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
+- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；右侧最小化 / 最大化（还原）/ 关闭；空白区域按住触发 `startDragging()` 拖动、双击调用 `toggleMaximize()` 最大化。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
 - **侧栏**：五个页面；不显示 Logo 与品牌名称；连接状态固定在侧栏底部（图标栏模式下仅显示状态圆点）。
 - **配置**：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`（字段与默认值见根目录 README）。
 - **启动参数**：`--minimized` 隐藏主窗口、仅驻留托盘；正常启动显示主窗口。
@@ -84,11 +84,13 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 ## 界面与交互要点
 
 - **标题栏**：44px，与侧栏同色，三个窗口按钮各 46×44px。
-- **设置页顺序**：通用（外观第一行、提示音量、自动粘贴到 Gemini、提示音开关）→ 连接（单卡片：全局热键在上、连接器名称在下）→ 项目 → 软件更新（自动检查更新在卡片顶部）→ 关于。
-- **连接器名称**：右对齐输入框、内容居中、超长省略（完整值写到 `title`）；输入停顿约 0.55s 或失焦自动保存，`Esc` 还原，成功内联显示「已保存」；无保存按钮。
-- **记忆编辑弹窗**：440px 宽；标题与正文必填并标 `*`，空值标红、提示并聚焦缺失项；正文高 72px、路径高 40px；按钮文案为「保存」；项目字段为「所属项目」（`global` 为全局记忆）。
+- **设置页顺序**：通用（外观第一行、待审批提示音、任务完成提示音、提示音量、自动粘贴到 Gemini 最下方）→ 连接（单卡片：全局热键在上、连接器名称在下）→ 项目 → 软件（自动检查更新在卡片顶部）→ 关于。
+- **连接器名称**：输入框宽 212px，左边缘与全局热键录制框对齐，内容居中、超长省略（完整值写到 `title`）；输入停顿约 0.55s 或失焦自动保存，`Esc` 还原，成功内联显示「已保存」；无保存按钮。
+- **记忆编辑弹窗**：440px 宽；标题与正文必填并标 `*`，空值标红、提示并聚焦缺失项；正文高 72px、路径高 40px；按钮文案为「保存」；「所属项目」为自定义下拉列表，默认「全局记忆」，自动汇总已有项目/记忆所属项目且无小字说明。
 - **音量滑块**：填充轨道 + 22px 白色圆形拇指；悬停/按压轻微缩放，无额外弹跳或内环动画。
-- **权限**：完全自动审批开启时，修改任意项目权限会自动关闭它并持久化；点击当前已选值不会误触发。
+- **权限**：标题仅显示「项目权限」；完全自动审批开启时，修改任意项目权限会自动关闭它并持久化；点击当前已选值不会误触发。
+- **记忆列表**：操作顺序为 注入 / 新对话 / 编辑 / 删除，删除按钮标红；「压缩存档」按钮发送 `/compact` 指令。
+- **首页活动**：刷新按钮位于最近活动卡片底部，刷新时卡片内显示 spinner「正在刷新活动…」，成功后不弹提示。
 - **提示条**：固定在窗口顶部相对整个软件居中，只保留文字与语义色；自解释操作不弹提示；错误使用内联状态卡或错误条。
 
 ## 键盘与可访问性
@@ -104,7 +106,7 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - 五页渲染与导航、轮询刷新、错误态/加载态、自定义弹出选择器、分段控件键盘与滑块动画。
 - 标题栏：44px 高度、拖动区域、最小化/最大化（还原图标同步）/关闭 API 调用。
 - 设置：区域顺序、卡片合并与热键/连接器顺序、连接器输入居中/右对齐/省略与自动保存、Esc 还原、音量滑块与试听、主题切换、热键录制与失败恢复、当前项目切换与添加项目。
-- 记忆：搜索、分段切换、新建/编辑/删除、必填校验、所属项目提示、注入当前/新对话、自动防失忆失败回滚、`/compact` 存档。
+- 记忆：搜索、分段切换、新建/编辑/删除、必填校验、所属项目下拉与自动汇总、注入当前/新对话、自动防失忆失败回滚、压缩存档。
 - 权限：完全自动审批联动关闭、策略保存与失败回滚、项目切换持久化。
 - 粘贴与热键：`@<连接器名> ` 前缀、自动粘贴开关、剪贴板、热键回退。
 - 托盘/窗口：关闭到托盘、窗口几何保存与恢复、单实例唤前台、通知、异步目录选择。
@@ -116,4 +118,4 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **热键不生效**：可能被其他程序占用，应用会自动回退到 `Alt+Shift+F9`；也可在设置页重新录制或通过 `GB_HOTKEY` 指定。
 - **构建失败**：确认 `scripts\build-installer.bat` 中的 MSVC / Windows SDK 路径与本机一致，且命令行能定位到 MSVC 的 `link.exe`（需优先于 Git Bash 的 `/usr/bin/link`）。
 - **窗口关闭后找不到程序**：关闭按钮仅隐藏到系统托盘，请点击托盘图标或托盘菜单「显示主页面」。
-- **自定义标题栏拖动无效**：确认窗口未处于模态框打开状态；标题栏区域需保留 `data-tauri-drag-region`，窗口权限需包含 `core:window:allow-start-dragging` 与 `core:window:allow-internal-toggle-maximize`。
+- **自定义标题栏拖动无效**：确认点击的是标题栏空白区域而非按钮；窗口权限需包含 `core:window:allow-start-dragging`、`core:window:allow-toggle-maximize` 与 `core:window:allow-is-maximized`。

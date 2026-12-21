@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -104,6 +104,7 @@ const state = {
   pollTimer: null,
   manualRefresh: false,
   manualRefreshKind: 'refresh',
+  activityRefreshing: false,
   connectorTimer: null,
   connectorSavedTimer: null,
   toastTimer: null,
@@ -643,6 +644,21 @@ function openMemoryEditor(rec) {
   const kinds = [['pin', '置顶'], ['pitfall', '避坑'], ['asset', '资产'], ['fact', '事实']];
   const kindLabels = Object.fromEntries(kinds);
   let selectedKind = rec && kindLabels[rec.kind] ? rec.kind : 'pin';
+  // 所属项目下拉：默认「全局记忆」，并自动汇总已有记忆/项目中的项目名
+  const projectMap = new Map([['global', '全局记忆']]);
+  const addProject = (value) => {
+    const v = String(value || '').trim();
+    if (!v) return;
+    if (!projectMap.has(v)) projectMap.set(v, v === 'global' ? '全局记忆' : v);
+  };
+  ((state.memory.data && state.memory.data.projects) || []).forEach((p) => addProject(p.name));
+  ((state.memory.data && state.memory.data.memories) || []).forEach((m) => addProject(m.project));
+  ((state.dashboard && state.dashboard.projects) || []).forEach((p) => addProject(p.id));
+  addProject(rec && rec.project);
+  let selectedProject = (rec && rec.project) || 'global';
+  addProject(selectedProject);
+  const projectLabels = Object.fromEntries(projectMap.entries());
+  const projectOpts = [...projectMap.entries()].map(([value, label]) => ({ value, label }));
   dialog.className = 'dialog wide';
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
@@ -668,9 +684,11 @@ function openMemoryEditor(rec) {
           </button>
         </div>
         <div class="form-field">
-          <label for="mProject">所属项目</label>
-          <input class="input" id="mProject" placeholder="global" aria-describedby="mProjectHint" value="${esc(rec ? rec.project : 'global')}">
-          <div class="field-hint" id="mProjectHint">global 为全局记忆，或填项目名。</div>
+          <label id="mProjectLabel">所属项目</label>
+          <button type="button" class="input picker-btn" id="mProjectBtn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mProjectLabel mProjectBtnText">
+            <span id="mProjectBtnText">${esc(projectLabels[selectedProject] || selectedProject)}</span>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
         </div>
       </div>
       <div class="form-field">
@@ -691,6 +709,7 @@ function openMemoryEditor(rec) {
   const errEl = dialog.querySelector('#mError');
   const saveBtn = dialog.querySelector('#mSave');
   const kindBtn = dialog.querySelector('#mKindBtn');
+  const projectBtn = dialog.querySelector('#mProjectBtn');
   const titleEl = dialog.querySelector('#mTitle');
   const contentEl = dialog.querySelector('#mContent');
   let saving = false;
@@ -700,6 +719,13 @@ function openMemoryEditor(rec) {
       selectedKind = value;
       const labelEl = dialog.querySelector('#mKindBtnText');
       if (labelEl) labelEl.textContent = kindLabels[value] || value;
+    });
+  };
+  projectBtn.onclick = () => {
+    openPickerMenu(projectBtn, projectOpts, selectedProject, (value) => {
+      selectedProject = value;
+      const labelEl = dialog.querySelector('#mProjectBtnText');
+      if (labelEl) labelEl.textContent = projectLabels[value] || value;
     });
   };
   [titleEl, contentEl].forEach((el) => {
@@ -723,7 +749,7 @@ function openMemoryEditor(rec) {
       (titleBad ? titleEl : contentEl).focus();
       return;
     }
-    const project = dialog.querySelector('#mProject').value.trim() || 'global';
+    const project = selectedProject || 'global';
     const tags = dialog.querySelector('#mTags').value.trim();
     const refs = dialog.querySelector('#mRefs').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const payload = { title, content, kind: selectedKind, project, tags, refs };
@@ -865,12 +891,13 @@ async function pollTick() {
   if (state.polling) return;
   state.polling = true;
   const wasManual = state.manualRefresh;
-  const manualKind = state.manualRefreshKind || 'refresh';
+  const manualKind = wasManual ? (state.manualRefreshKind || 'refresh') : '';
   state.manualRefresh = false;
   try {
     await fetchBackend();
     state.lastPollHHMM = hhmm();
     state.booted = true;
+    if (wasManual && manualKind === 'activity') state.activityRefreshing = false;
     renderNav();
     renderPage(false);
     if (wasManual) {
@@ -878,11 +905,17 @@ async function pollTick() {
       const detail = state.lastError || '本机服务未就绪';
       if (manualKind === 'reconnect') {
         toast(ready ? '已重新连接到本机服务' : ('重新连接失败：' + detail), ready ? 'ok' : 'danger', ready ? 2200 : 4200);
+      } else if (manualKind === 'activity') {
+        if (!ready) toast('刷新失败：' + detail, 'danger', 3800);
       } else {
         toast(ready ? '已刷新' : ('刷新失败：' + detail), ready ? 'ok' : 'danger', ready ? 1500 : 3800);
       }
     }
   } finally {
+    if (wasManual && manualKind === 'activity' && state.activityRefreshing) {
+      state.activityRefreshing = false;
+      if (state.page === 'overview') renderPage(false);
+    }
     state.polling = false;
     const interval = state.cfg.autoApproveAll ? 600 : (state.approvals.length ? 1000 : 1800);
     clearTimeout(state.pollTimer);
@@ -984,7 +1017,7 @@ function pageSignature() {
       state.activities.slice(0, 5).map((a) => `${a.id || a.seq}:${a.status}`).join(','),
       state.selectedProjectId, mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
       state.system.hotkey, state.system.hotkeyRegistered,
-      state.autoApprovedCount, state.lastPollHHMM,
+      state.autoApprovedCount, state.lastPollHHMM, state.activityRefreshing,
     ].join('|');
   }
   if (state.page === 'approvals') {
@@ -1094,12 +1127,15 @@ function overviewHTML() {
       approvalCardHTML(state.approvals[0]) +
       (state.approvals.length > 1 ? '<button type="button" class="btn tinted sm" data-page="approvals">查看全部待审批</button>' : '');
   }
+  const refreshButton = '<button type="button" class="btn ghost sm" data-action="manual-refresh" data-kind="activity">刷新</button>';
   let activityHTML = '';
-  if (!state.activities.length) {
-    activityHTML = '<div class="card flush"><div class="empty-inline">在 Gemini 中调用本机工具后，记录会显示在这里。</div></div>';
+  if (state.activityRefreshing) {
+    activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在刷新活动…</span></div></div>';
+  } else if (!state.activities.length) {
+    activityHTML = `<div class="card flush activity-card" id="activityCard"><div class="empty-inline">在 Gemini 中调用本机工具后，记录会显示在这里。</div><div class="activity-foot">${refreshButton}</div></div>`;
   } else {
     const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
-    activityHTML = `<div class="card flush">${rows}</div>`;
+    activityHTML = `<div class="card flush activity-card" id="activityCard">${rows}<div class="activity-foot">${refreshButton}</div></div>`;
   }
   return `${pageHeader('首页')}
     <div class="card status-card">
@@ -1113,7 +1149,7 @@ function overviewHTML() {
       <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
     ${approvalsPreview}
-    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span><span class="spacer"></span><button type="button" class="btn ghost sm" data-action="manual-refresh">刷新</button></div>
+    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span></div>
     ${activityHTML}`;
 }
 
@@ -1223,7 +1259,7 @@ function memoryHTML() {
         <div class="mem-active-title">自动防失忆</div>
         <div class="mem-active-controls">
           <button type="button" class="btn secondary sm" data-action="mem-change-dir">更改位置</button>
-          <button type="button" class="btn secondary sm" data-action="mem-compact">/compact 存档</button>
+          <button type="button" class="btn secondary sm" data-action="mem-compact">压缩存档</button>
           <button type="button" class="switch ${enabled ? 'on' : ''}" role="switch" aria-checked="${enabled}" aria-label="自动防失忆" data-action="mem-toggle-auto"><span class="knob"></span></button>
         </div>
       </div>
@@ -1268,7 +1304,7 @@ function renderMemoryList(animate = false) {
   if (tab === 'checkpoints') {
     const items = (data.checkpoints || []).filter((c) => matches([c.id, c.title, c.workspace, c.preview]));
     if (!items.length) {
-      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「/compact 存档」生成检查点。'}</div>${clearBtn}</div>`;
+      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「压缩存档」生成检查点。'}</div>${clearBtn}</div>`;
       paint(out);
       return;
     }
@@ -1276,9 +1312,9 @@ function renderMemoryList(animate = false) {
       <div class="mem-card-head">
         <div class="mem-meta"><span class="mem-kind accent">${c.auto ? '自动快照' : '检查点'}</span><span>${esc(String(c.createdAt || '').slice(0, 16))}</span></div>
         <div class="mem-actions">
-          <button type="button" class="btn ghost sm" data-action="ck-delete" data-id="${esc(c.id)}">删除</button>
           <button type="button" class="btn secondary sm" data-action="ck-inject" data-id="${esc(c.id)}">注入</button>
           <button type="button" class="btn tinted sm" data-action="ck-inject-new" data-id="${esc(c.id)}">新对话</button>
+          <button type="button" class="btn destructive sm" data-action="ck-delete" data-id="${esc(c.id)}">删除</button>
         </div>
       </div>
       <div class="mem-title">${esc(c.title || c.id)}</div>
@@ -1323,10 +1359,10 @@ function renderMemoryList(animate = false) {
       <div class="mem-card-head">
         <div class="mem-meta"><span class="mem-kind ${tone}">${label}</span><span>${esc(String(m.project || 'global').slice(0, 18))}</span></div>
         <div class="mem-actions">
-          <button type="button" class="btn ghost sm" data-action="mem-edit" data-id="${esc(m.id)}">编辑</button>
-          <button type="button" class="btn ghost sm" data-action="mem-delete" data-id="${esc(m.id)}">删除</button>
           <button type="button" class="btn secondary sm" data-action="mem-inject" data-id="${esc(m.id)}">注入</button>
           <button type="button" class="btn tinted sm" data-action="mem-inject-new" data-id="${esc(m.id)}">新对话</button>
+          <button type="button" class="btn ghost sm" data-action="mem-edit" data-id="${esc(m.id)}">编辑</button>
+          <button type="button" class="btn destructive sm" data-action="mem-delete" data-id="${esc(m.id)}">删除</button>
         </div>
       </div>
       <div class="mem-title">${esc(m.title || '')}</div>
@@ -1447,7 +1483,7 @@ function permissionsHTML() {
   const policy = entry.policy || {};
   const plugins = policy.plugins || {};
   const projSeg = projects.length > 1 ? `<div class="seg" role="group" aria-label="选择项目">${projects.slice(0, 4).map((p) => `<button type="button" aria-pressed="${String(p.id) === pid}" class="${String(p.id) === pid ? 'selected' : ''}" data-action="select-project" data-project="${esc(p.id)}">${esc(String(p.id).slice(0, 12))}</button>`).join('')}</div>` : '';
-  html += `<div class="section-title">项目权限<span class="hint">${esc(pid)}</span>${projSeg ? `<span class="spacer"></span>${projSeg}` : ''}</div>`;
+  html += `<div class="section-title">项目权限${projSeg ? `<span class="spacer"></span>${projSeg}` : ''}</div>`;
   html += '<div class="card policy-card">';
   POLICY_LABELS.forEach(([key, label]) => {
     const cur = key.startsWith('plugin:') ? (plugins[key.split(':')[1]] || 'ask') : (policy[key] || 'ask');
@@ -1463,7 +1499,7 @@ function permissionsHTML() {
 function settingsHTML() {
   const c = state.cfg;
   const header = pageHeader('设置');
-  const themeOpts = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
+  const themeOpts = [['auto', '系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
     `<button type="button" role="radio" aria-checked="${c.theme === v}" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
   const toggleRow = (title, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div></div>
     <div class="row-control"><button type="button" class="switch ${value ? 'on' : ''}" role="switch" aria-checked="${Boolean(value)}" aria-label="${title}" data-setting-toggle="${key}"><span class="knob"></span></button></div></div>`;
@@ -1480,6 +1516,8 @@ function settingsHTML() {
     <div class="card tight" id="generalCard">
       <div class="row" id="appearanceRow"><div class="row-left"><div class="row-title">外观</div></div>
         <div class="row-control"><div class="seg" id="themeSeg" role="group" aria-label="外观">${themeOpts}</div></div></div>
+      ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
+      ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
       <div class="row volume-row"><div class="row-left"><div class="row-title">提示音量</div></div>
         <div class="row-control volume-control">
           <button type="button" class="btn ghost sm" data-action="test-approval-sound">试听审批</button>
@@ -1489,8 +1527,6 @@ function settingsHTML() {
         </div>
       </div>
       ${toggleRow('自动粘贴到 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
-      ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
-      ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
     </div>
     <div class="group-footer">「自动粘贴到 Gemini」关闭时，粘贴仅写入剪贴板。</div>
     <div class="section-title">连接</div>
@@ -1524,7 +1560,7 @@ function settingsHTML() {
       </div>
     </div>
     <div class="group-footer">当前项目用于首页展示与默认权限分组。可切换已登记项目，也可选择本机文件夹添加项目。</div>
-    <div class="section-title">软件更新</div>
+    <div class="section-title">软件</div>
     <div class="card update-card ${hasUpd ? 'warn' : ''}">
       ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
       <div class="update-row">
@@ -1721,7 +1757,16 @@ async function checkUpdate(force = false) {
 async function handleAction(action, el) {
   switch (action) {
     case 'manual-refresh': {
-      const kind = el && el.dataset.kind === 'reconnect' ? 'reconnect' : 'refresh';
+      const kind = el && el.dataset.kind === 'reconnect'
+        ? 'reconnect'
+        : (el && el.dataset.kind === 'activity' ? 'activity' : 'refresh');
+      if (kind === 'activity') {
+        if (state.activityRefreshing) break;
+        state.activityRefreshing = true;
+        renderPage(true);
+        await manualRefresh('activity');
+        break;
+      }
       const isBtn = el && el.tagName === 'BUTTON';
       const oldText = isBtn ? el.textContent : '';
       if (isBtn) { el.disabled = true; el.textContent = kind === 'reconnect' ? '连接中…' : '刷新中…'; }
@@ -1917,6 +1962,21 @@ async function handleAction(action, el) {
 function bindEvents() {
   const titlebar = document.getElementById('titlebar');
   if (titlebar) {
+    titlebar.addEventListener('mousedown', async (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest && e.target.closest('button, a, input, select, textarea')) return;
+      e.preventDefault();
+      const win = getAppWindow();
+      if (!win) return;
+      try {
+        if (e.detail === 2) {
+          await win.toggleMaximize();
+          await syncWindowMaximized();
+        } else if (typeof win.startDragging === 'function') {
+          await win.startDragging();
+        }
+      } catch (_) { /* ignore */ }
+    });
     titlebar.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-win-action]');
       if (!btn) return;

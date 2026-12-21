@@ -134,11 +134,21 @@ body {
   background: var(--sidebar); color: var(--ink);
   position: relative; z-index: 20;
 }
+.titlebar-brand {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  padding: 0 16px; pointer-events: none;
+}
+.titlebar-logo {
+  width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px;
+  background: linear-gradient(155deg, #36a2ff 0%, #0a84ff 46%, #0060df 100%);
+  color: #fff; font-weight: 800; font-size: 13px; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 6px rgba(0, 122, 255, 0.22);
+  corner-shape: squircle;
+}
 .titlebar-title {
-  flex: 1; min-width: 0; display: flex; align-items: center;
-  padding: 0 16px; font-size: 13px; font-weight: 600; letter-spacing: 0.1px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  pointer-events: none; color: var(--ink);
+  min-width: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink);
 }
 .titlebar-controls { display: flex; align-items: stretch; height: 100%; flex: 0 0 auto; }
 .titlebar-btn {
@@ -451,6 +461,8 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 .status-text.muted { color: var(--muted); }
 .activity-summary { margin-top: 3px; font-size: 12px; color: var(--muted); line-height: 1.5; word-break: break-word; }
 .empty-inline { color: var(--muted); font-size: 12px; line-height: 1.6; padding: 12px 0; }
+.activity-card { padding-bottom: 4px; }
+.activity-foot { display: flex; justify-content: flex-end; padding: 8px 0 4px; margin-top: 4px; border-top: 1px solid var(--divider); }
 
 /* ---------- Approvals ---------- */
 .badge {
@@ -533,7 +545,7 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 .row-control .inline-label { font-size: 12px; color: var(--muted); min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
 .connector-control { position: relative; flex-wrap: nowrap; justify-content: flex-end; }
 .connector-input {
-  width: 190px; text-align: center; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  width: 212px; text-align: center; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
 }
 .save-hint {
   position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
