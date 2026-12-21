@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.2', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -427,15 +427,16 @@ function closePickerMenu() {
   if (anchor) anchor.setAttribute('aria-expanded', 'false');
   if (onClose) onClose();
 }
-function openPickerMenu(anchor, options, value, onSelect) {
+function openPickerMenu(anchor, options, value, onSelect, config = {}) {
   if (pickerState && pickerState.anchor === anchor) { closePickerMenu(); return; }
   closePickerMenu();
   const menu = document.createElement('div');
   menu.className = 'picker-menu';
   menu.setAttribute('role', 'listbox');
+  const showCheck = config.showCheck !== false;
   const checkSvg = '<svg class="check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.2 8.4 3.1 3.1 6.5-7"/></svg>';
   menu.innerHTML = options.map((o) =>
-    `<button type="button" class="picker-option" role="option" data-value="${esc(o.value)}" aria-selected="${o.value === value}"><span>${esc(o.label)}</span>${checkSvg}</button>`).join('');
+    `<button type="button" class="picker-option" role="option" data-value="${esc(o.value)}" aria-selected="${o.value === value}"><span>${esc(o.label)}</span>${showCheck ? checkSvg : ''}</button>`).join('');
   document.body.appendChild(menu);
   const rect = anchor.getBoundingClientRect();
   const menuRect = menu.getBoundingClientRect();
@@ -669,11 +670,11 @@ function openMemoryEditor(rec) {
     <div class="dialog-body">
       <div class="form-field">
         <label for="mTitle">标题<span class="req" aria-hidden="true">*</span></label>
-        <input class="input" id="mTitle" maxlength="120" required aria-required="true" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
+        <input class="input" id="mTitle" maxlength="120" required aria-required="true" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
       </div>
       <div class="form-field">
         <label for="mContent">正文<span class="req" aria-hidden="true">*</span></label>
-        <textarea class="input" id="mContent" rows="4" required aria-required="true" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
+        <textarea class="input" id="mContent" rows="4" required aria-required="true" autocomplete="off" spellcheck="false" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
       </div>
       <div class="form-grid">
         <div class="form-field">
@@ -693,11 +694,11 @@ function openMemoryEditor(rec) {
       </div>
       <div class="form-field">
         <label for="mTags">标签（逗号分隔）</label>
-        <input class="input" id="mTags" placeholder="ui,资产" value="${esc(rec && Array.isArray(rec.tags) ? rec.tags.join(', ') : '')}">
+        <input class="input" id="mTags" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ui,资产" value="${esc(rec && Array.isArray(rec.tags) ? rec.tags.join(', ') : '')}">
       </div>
       <div class="form-field">
         <label for="mRefs">关联文件路径（每行一个）</label>
-        <textarea class="input" id="mRefs" rows="2" placeholder="D://path//to//file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
+        <textarea class="input" id="mRefs" rows="2" autocomplete="off" spellcheck="false" placeholder="D://path//to//file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
       </div>
       <div class="form-error" id="mError" role="alert"></div>
     </div>
@@ -1127,15 +1128,15 @@ function overviewHTML() {
       approvalCardHTML(state.approvals[0]) +
       (state.approvals.length > 1 ? '<button type="button" class="btn tinted sm" data-page="approvals">查看全部待审批</button>' : '');
   }
-  const refreshButton = '<button type="button" class="btn ghost sm" data-action="manual-refresh" data-kind="activity">刷新</button>';
+  const refreshButton = `<button type="button" class="btn ghost sm" data-action="manual-refresh" data-kind="activity"${state.activityRefreshing ? ' disabled' : ''}>刷新</button>`;
   let activityHTML = '';
   if (state.activityRefreshing) {
     activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在刷新活动…</span></div></div>';
   } else if (!state.activities.length) {
-    activityHTML = `<div class="card flush activity-card" id="activityCard"><div class="empty-inline">在 Gemini 中调用本机工具后，记录会显示在这里。</div><div class="activity-foot">${refreshButton}</div></div>`;
+    activityHTML = '<div class="card flush activity-card" id="activityCard"><div class="empty-inline">暂无最近活动</div></div>';
   } else {
     const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
-    activityHTML = `<div class="card flush activity-card" id="activityCard">${rows}<div class="activity-foot">${refreshButton}</div></div>`;
+    activityHTML = `<div class="card flush activity-card" id="activityCard">${rows}</div>`;
   }
   return `${pageHeader('首页')}
     <div class="card status-card">
@@ -1149,8 +1150,9 @@ function overviewHTML() {
       <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
     ${approvalsPreview}
-    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span></div>
-    ${activityHTML}`;
+    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span><span class="spacer"></span>${refreshButton}</div>
+    ${activityHTML}
+    <div class="group-footer activity-note">在 Gemini 中调用本机工具后，记录会显示在这里。</div>`;
 }
 
 function activityRowHTML(item) {
@@ -1206,9 +1208,9 @@ function approvalsHTML() {
   if (!state.approvals.length) {
     return header + `<div class="card empty-card">
       <div class="empty-title">没有待审批的操作</div>
-      <div class="empty-desc">需要确认的本机工具调用会出现在这里。</div>
-      <button type="button" class="btn secondary sm" data-page="permissions">打开权限设置</button>
-    </div>`;
+      <div class="empty-actions"><button type="button" class="btn secondary sm" data-page="permissions">打开权限设置</button></div>
+    </div>
+    <div class="group-footer approvals-note">需要确认的本机工具调用会出现在这里。</div>`;
   }
   return header + state.approvals.map((a) => approvalCardHTML(a)).join('');
 }
@@ -1561,7 +1563,7 @@ function settingsHTML() {
     </div>
     <div class="group-footer">当前项目用于首页展示与默认权限分组。可切换已登记项目，也可选择本机文件夹添加项目。</div>
     <div class="section-title">软件</div>
-    <div class="card update-card ${hasUpd ? 'warn' : ''}">
+    <div class="card update-card">
       ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
       <div class="update-row">
         <div><div class="card-title">版本与更新</div><div class="update-line ${updCls}">${esc(updTxt)}</div></div>
@@ -1831,7 +1833,7 @@ async function handleAction(action, el) {
       openPickerMenu(anchor, opts, state.selectedProjectId, (val) => {
         if (val === '__add_project__') addProjectFlow();
         else chooseProject(val);
-      });
+      }, { showCheck: false });
       break;
     }
     case 'test-approval-sound':
@@ -1962,19 +1964,38 @@ async function handleAction(action, el) {
 function bindEvents() {
   const titlebar = document.getElementById('titlebar');
   if (titlebar) {
-    titlebar.addEventListener('mousedown', async (e) => {
-      if (e.button !== 0) return;
-      if (e.target.closest && e.target.closest('button, a, input, select, textarea')) return;
-      e.preventDefault();
+    const isControl = (target) => Boolean(target && target.closest && target.closest('button, a, input, select, textarea'));
+    let press = null;
+    titlebar.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || isControl(e.target)) return;
+      press = { x: e.clientX, y: e.clientY };
+    });
+    // 按住并移动超过阈值才调用原生拖动：避免快速点击时异步进入拖动导致 tao 的 dragging 标志残留
+    window.addEventListener('mousemove', (e) => {
+      if (!press) return;
+      if (!(e.buttons & 1)) { press = null; return; }
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+      press = null;
+      // 直接调用 Rust 命令发送原生标题栏拖动消息，不经过 tao 的 startDragging 状态标记
+      try {
+        if (TAURI.core && TAURI.core.invoke) {
+          invoke('start_window_drag').catch(() => {});
+        } else {
+          const win = getAppWindow();
+          if (win && typeof win.startDragging === 'function') win.startDragging();
+        }
+      } catch (_) { /* ignore */ }
+    });
+    const clearPress = () => { press = null; };
+    window.addEventListener('mouseup', clearPress, true);
+    window.addEventListener('blur', clearPress);
+    titlebar.addEventListener('dblclick', async (e) => {
+      if (isControl(e.target)) return;
       const win = getAppWindow();
       if (!win) return;
       try {
-        if (e.detail === 2) {
-          await win.toggleMaximize();
-          await syncWindowMaximized();
-        } else if (typeof win.startDragging === 'function') {
-          await win.startDragging();
-        }
+        await win.toggleMaximize();
+        await syncWindowMaximized();
       } catch (_) { /* ignore */ }
     });
     titlebar.addEventListener('click', async (e) => {

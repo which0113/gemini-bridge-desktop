@@ -9,11 +9,10 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -403,6 +402,9 @@ mod win32 {
         pub fn CloseClipboard() -> BOOL;
         pub fn SendInput(count: u32, inputs: *const INPUT, size: i32) -> u32;
         pub fn GetAsyncKeyState(vk: i32) -> i16;
+        pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
+        pub fn ReleaseCapture() -> BOOL;
+        pub fn SendMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: LPARAM) -> isize;
     }
 
     #[link(name = "kernel32")]
@@ -415,6 +417,9 @@ mod win32 {
         pub fn GlobalUnlock(mem: HANDLE) -> BOOL;
         pub fn GlobalFree(mem: HANDLE) -> HANDLE;
         pub fn CreateMutexW(attrs: *mut c_void, initial_owner: BOOL, name: *const u16) -> HANDLE;
+        pub fn CreateEventW(attrs: *mut c_void, manual_reset: BOOL, initial_state: BOOL, name: *const u16) -> HANDLE;
+        pub fn SetEvent(event: HANDLE) -> BOOL;
+        pub fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
         pub fn GetLastError() -> u32;
     }
 
@@ -432,6 +437,10 @@ mod win32 {
     pub const VK_O: u16 = 0x4F;
     pub const VK_V: u16 = 0x56;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
+    pub const INFINITE: u32 = 0xFFFF_FFFF;
+    pub const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    pub const HTCAPTION: usize = 2;
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -654,25 +663,46 @@ fn paste_impl(_text: &str, _new_chat: bool, _paste: bool) -> Result<String, Stri
 }
 
 #[cfg(windows)]
+static WAKE_EVENT_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(windows)]
 fn acquire_single_instance() -> bool {
     use win32::*;
     unsafe {
+        // 命名事件：第二个实例只负责唤醒第一个实例（由第一个实例用 Tauri API 显示窗口，避免窗口状态不同步）
+        let wake_name = to_wide("Local\\GeminiBridgeDesktopWakeEvent");
+        let wake = CreateEventW(std::ptr::null_mut(), 0, 0, wake_name.as_ptr());
         let name = to_wide("Local\\GeminiBridgeDesktopTauriMutex");
         let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
         if handle.is_null() {
+            if !wake.is_null() {
+                CloseHandle(wake);
+            }
             return true;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
-            let title = to_wide("Gemini Bridge");
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
+            if !wake.is_null() {
+                // 允许已运行实例把窗口切到前台
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(wake);
+                CloseHandle(wake);
+            } else {
+                let title = to_wide("Gemini Bridge");
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    if IsIconic(hwnd) != 0 {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    } else {
+                        ShowWindow(hwnd, SW_SHOW);
+                    }
+                    SetForegroundWindow(hwnd);
+                }
             }
             return false;
         }
-        // 句柄保持打开状态，让互斥锁随进程存续
+        // 句柄保持打开状态，让互斥锁与唤醒事件随进程存续
+        WAKE_EVENT_HANDLE.store(wake as isize, Ordering::SeqCst);
         let _ = handle;
         true
     }
@@ -714,15 +744,82 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 
 fn show_main(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
+        // 仅在真正最小化时调用 unminimize（最大化状态下调用会把窗口还原成普通大小）
+        let mut minimized = win.is_minimized().unwrap_or(false);
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            minimized = minimized || unsafe { win32::IsIconic(hwnd.0) != 0 };
+        }
+        if minimized {
+            let _ = win.unminimize();
+        }
         let _ = win.show();
         let _ = win.set_focus();
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                win32::SetForegroundWindow(hwnd.0);
+            }
+        }
     }
 }
 
 fn show_main_page(app: &AppHandle, page: &str) {
     show_main(app);
     let _ = app.emit("navigate", page);
+}
+
+fn hide_tray_menu(app: &AppHandle) {
+    if let Some(menu) = app.get_webview_window("tray-menu") {
+        let _ = menu.hide();
+    }
+}
+
+fn monitor_work_area(app: &AppHandle, x: i32, y: i32) -> (i32, i32, i32, i32) {
+    if let Ok(monitors) = app.available_monitors() {
+        for m in &monitors {
+            let p = m.position();
+            let s = m.size();
+            if x >= p.x && x < p.x + s.width as i32 && y >= p.y && y < p.y + s.height as i32 {
+                let a = m.work_area();
+                return (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
+            }
+        }
+    }
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let a = m.work_area();
+        return (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
+    }
+    (0, 0, 1280, 720)
+}
+
+fn show_tray_menu(app: &AppHandle, cursor_x: f64, cursor_y: f64) {
+    let Some(menu) = app.get_webview_window("tray-menu") else {
+        return;
+    };
+    let (win_w, win_h) = menu
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((248, 216));
+    let cx = cursor_x.round() as i32;
+    let cy = cursor_y.round() as i32;
+    let (wa_x, wa_y, wa_w, wa_h) = monitor_work_area(app, cx, cy);
+    let margin = 6;
+    let mut x = cx + 12 - win_w;
+    let mut y = if cy > wa_y + wa_h / 2 {
+        cy - win_h - 8
+    } else {
+        cy + 8
+    };
+    x = x
+        .max(wa_x + margin)
+        .min((wa_x + wa_w - win_w - margin).max(wa_x + margin));
+    y = y
+        .max(wa_y + margin)
+        .min((wa_y + wa_h - win_h - margin).max(wa_y + margin));
+    let _ = menu.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = menu.show();
+    let _ = menu.set_focus();
 }
 
 fn save_window_geometry(app: &AppHandle) {
@@ -1082,6 +1179,35 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn tray_menu_action(app: AppHandle, action: String) {
+    hide_tray_menu(&app);
+    match action.as_str() {
+        "show" => show_main(&app),
+        "memory" => show_main_page(&app, "memory"),
+        "settings" => show_main_page(&app, "settings"),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+/// 标题栏原生拖动：直接向主窗口发送 WM_NCLBUTTONDOWN(HTCAPTION)，
+/// 不依赖 tao 的 dragging 标记（避免透明效果开启时只第一次能拖动的问题）。
+#[tauri::command]
+fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use win32::*;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        // 同步命令默认运行在主线程：直接进入原生窗口拖动循环
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 应用入口
 // ---------------------------------------------------------------------------
@@ -1120,7 +1246,9 @@ pub fn run() {
             set_hotkey,
             notify_if_hidden,
             notify_now,
-            quit_app
+            quit_app,
+            start_window_drag,
+            tray_menu_action
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1158,38 +1286,38 @@ pub fn run() {
                 });
             }
 
+            // 自定义托盘菜单窗口：失焦或 Esc 隐藏
+            if let Some(tray_win) = app.get_webview_window("tray-menu") {
+                let tray_handle = tray_win.clone();
+                tray_win.on_window_event(move |event| match event {
+                    WindowEvent::Focused(false) => {
+                        let _ = tray_handle.hide();
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = tray_handle.hide();
+                    }
+                    _ => {}
+                });
+            }
+
             // 全局热键：按配置注册（默认 Alt+Shift+G 被占用时自动回退到 Alt+Shift+F9）
             if initial.hotkey_enabled {
                 let st = handle.state::<RuntimeState>();
                 register_hotkey_with_fallback(&handle, &st);
             }
-            // 系统托盘：显示主页面 / 记忆管理 / 设置 / 退出
-            let show_item = MenuItem::with_id(app, "show", "显示主页面", true, None::<&str>)?;
-            let memory_item = MenuItem::with_id(app, "memory", "记忆管理", true, None::<&str>)?;
-            let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &memory_item, &settings_item, &sep, &quit_item])?;
-
+            // 系统托盘：左键切换主窗口；右键显示自定义 iOS 风格菜单（显示主页面 / 记忆管理 / 设置 / 退出）
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .tooltip(format!("Gemini Bridge v{APP_VERSION}"))
-                .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show_main(app),
-                    "memory" => show_main_page(app, "memory"),
-                    "settings" => show_main_page(app, "settings"),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event
-                    {
+                    } => {
                         let app = tray.app_handle();
+                        hide_tray_menu(app);
                         if let Some(win) = app.get_webview_window("main") {
                             if win.is_visible().unwrap_or(false) {
                                 save_window_geometry(app);
@@ -1199,11 +1327,42 @@ pub fn run() {
                             }
                         }
                     }
+                    TrayIconEvent::Click {
+                        button: MouseButton::Right,
+                        button_state: MouseButtonState::Up,
+                        position,
+                        ..
+                    } => {
+                        show_tray_menu(tray.app_handle(), position.x, position.y);
+                    }
+                    _ => {}
                 });
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _tray = tray_builder.build(app)?;
+
+            // 监听第二个实例的唤醒信号：在主线程通过 Tauri API 恢复/显示窗口
+            #[cfg(windows)]
+            {
+                let wake_raw = WAKE_EVENT_HANDLE.load(Ordering::SeqCst);
+                if wake_raw != 0 {
+                    let wake_app = handle.clone();
+                    std::thread::spawn(move || {
+                        let event = wake_raw as win32::HANDLE;
+                        loop {
+                            let waited = unsafe { win32::WaitForSingleObject(event, win32::INFINITE) };
+                            if waited != 0 {
+                                break;
+                            }
+                            let app_for_main = wake_app.clone();
+                            let _ = wake_app.run_on_main_thread(move || {
+                                show_main(&app_for_main);
+                            });
+                        }
+                    });
+                }
+            }
             Ok(())
         });
 
