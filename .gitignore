@@ -1,0 +1,23 @@
+# Byte-order / temp artifacts
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets - never commit
+token
+*.token
+*.pem
+.env
+
+# Runtime logs
+*.log
+tools/cloudflared.log
+
+# Local state / venv
+install/
+winsw-logs/
+state/
+
+# Large tool binaries (53MB + 18MB) -- kept locally, not tracked in git.
+# Download instructions are in README.md ("tools/" section).
+tools/*.exe

@@ -1,0 +1,27 @@
+<service>
+  <id>GeminiBridgeMCPService</id>
+  <name>Gemini-Bridge MCP Service</name>
+  <description>Gemini Bridge Plus 0.1.6 本机 MCP 服务，端口 47645，固定域名 https://gemini.which.us.ci</description>
+
+  <executable>C:\Users\which\AppData\Local\GeminiBridge\install\venv\Scripts\python.exe</executable>
+  <arguments>-m gemini_bridge.cli serve --port 47645 --origin https://gemini.which.us.ci --auth oauth</arguments>
+  <workingdirectory>C:\Users\which\AppData\Local\GeminiBridge</workingdirectory>
+
+  <env name="GEMINI_BRIDGE_STATE_DIR" value="C:\Users\which\AppData\Local\GeminiBridge" />
+  <env name="GEMINI_BRIDGE_CHECKPOINT_DIR" value="C:\Users\which\AppData\Local\GeminiBridge\checkpoints" />
+  <env name="GEMINI_BRIDGE_MEMORY_DIR" value="C:\Users\which\AppData\Local\GeminiBridge\memory" />
+  <env name="PYTHONIOENCODING" value="utf-8" />
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>1 hour</resetfailure>
+
+  <logpath>C:\Users\which\AppData\Local\GeminiBridge\winsw-logs</logpath>
+  <logmode>roll</logmode>
+  <stoptimeout>20 sec</stoptimeout>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+</service>

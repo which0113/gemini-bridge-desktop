@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  可移植的 WinSW 服务模板，使用 %BASE% 以适配任意安装目录。
+  WinSW 会把 %BASE% 展开为 exe 所在目录的上一级。使用方法：
+    1. 把本文件复制到 <安装根目录>\winsw\GeminiBridgeMCPService.xml
+    2. 把 tools\winsw-x64.exe 复制到该目录，改名为 GeminiBridgeMCPService.exe
+    3. 把下面的 YOUR_DOMAIN 替换为你的固定 HTTPS 域名
+    4. 以管理员身份运行 scripts\install-services.bat
+-->
+<service>
+  <id>GeminiBridgeMCPService</id>
+  <name>Gemini-Bridge MCP Service</name>
+  <description>Gemini Bridge Plus 本机 MCP 后端，端口 47645</description>
+
+  <executable>%BASE%\install\venv\Scripts\python.exe</executable>
+  <arguments>-m gemini_bridge.cli serve --port 47645 --origin https://YOUR_DOMAIN --auth oauth</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+
+  <env name="GEMINI_BRIDGE_STATE_DIR" value="%BASE%" />
+  <env name="GEMINI_BRIDGE_CHECKPOINT_DIR" value="%BASE%\checkpoints" />
+  <env name="GEMINI_BRIDGE_MEMORY_DIR" value="%BASE%\memory" />
+  <env name="PYTHONIOENCODING" value="utf-8" />
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>1 hour</resetfailure>
+
+  <logpath>%BASE%\winsw-logs</logpath>
+  <logmode>roll</logmode>
+  <stoptimeout>20 sec</stoptimeout>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+</service>
