@@ -57,7 +57,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.4.2', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.4.3', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -81,6 +81,8 @@ const state = {
   pollTimer: null,
   manualRefresh: false,
   manualRefreshKind: 'refresh',
+  connectorTimer: null,
+  connectorSavedTimer: null,
   toastTimer: null,
   modalMode: '',
   modalResolve: null,
@@ -114,7 +116,7 @@ function friendlyError(e, op = '') {
   if (lower.includes('invalid cursor') || lower.includes('invalid_cursor')) return '列表已发生变化，请重试。';
   if (raw.includes('Native Host 入口')) return '未找到本机后端入口，请确认 Gemini Bridge 后端已正确安装。';
   if (raw.includes('Native Host') || lower.includes('failed to fill whole buffer') || lower.includes('broken pipe')) {
-    return '与本机后端通信中断，请重试；若仍失败，请重启 Gemini Bridge 后端服务。';
+    return '与本机后端通信中断，请重试。若仍失败，请重启 Gemini Bridge 后端服务。';
   }
   if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network error') || lower.includes('load failed')) {
     return '网络连接失败，请检查网络后重试。';
@@ -237,23 +239,6 @@ function normalizeHotkey(value) {
   }).join('+');
 }
 
-function hotkeyStatusInfo() {
-  const c = state.cfg || {};
-  const hkName = displayHotkey(state.system.hotkey);
-  if (!c.hotkeyEnabled) return { text: '全局热键已关闭。', danger: false };
-  if (state.system.hotkeyRegistered === false) return { text: '全局热键注册失败，可能格式无效或已被其他程序占用。', danger: true };
-  if (state.system.hotkeyFallback) return { text: `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`, danger: false };
-  return { text: `当前全局热键：${hkName}。`, danger: false };
-}
-
-function updateHotkeyDescUi() {
-  const desc = document.getElementById('hotkeyDesc');
-  if (!desc) return;
-  const info = hotkeyStatusInfo();
-  desc.textContent = info.text;
-  desc.className = info.danger ? 'danger' : '';
-}
-
 function updateHotkeyRecorderUi(text = '', stateCls = '') {
   const rec = document.getElementById('hotkeyRecorder');
   const disp = document.getElementById('hotkeyDisplay');
@@ -333,13 +318,11 @@ async function applyRecordedHotkey(raw) {
     state.system.hotkeyRegistered = Boolean(res && res.hotkeyRegistered);
     state.system.hotkeyFallback = Boolean(res && res.hotkeyFallback);
     state.cfg = Object.assign({}, state.cfg, { hotkey: state.system.hotkey });
-    updateHotkeyDescUi();
     syncPageSig();
     updateHotkeyRecorderUi();
     toast(`全局热键已更新为 ${displayHotkey(state.system.hotkey)}`, 'ok', 2000);
   } catch (e) {
     updateHotkeyRecorderUi();
-    updateHotkeyDescUi();
     toast('设置热键失败：' + friendlyError(e), 'danger', 3600);
   }
 }
@@ -358,6 +341,38 @@ async function chooseProject(id) {
   await saveConfig({ currentProject: String(id) });
   syncPageSig();
   toast(`当前项目已切换为 ${id}`, 'ok', 1800);
+}
+
+async function saveConnectorName(raw) {
+  if (!state.cfg) return;
+  const name = String(raw || '').trim() || 'Gemini Bridge';
+  const input = document.getElementById('connectorName');
+  if (input && input.value.trim() === '') input.value = name;
+  if (name === state.cfg.connectorName) {
+    if (input && document.activeElement !== input && input.value !== name) input.value = name;
+    return;
+  }
+  const prevName = state.cfg.connectorName;
+  const merged = Object.assign({}, state.cfg, { connectorName: name });
+  try {
+    const saved = await invoke('save_config', { config: merged });
+    state.cfg = saved || merged;
+    syncPageSig();
+    if (state.cfg.connectorName === name) {
+      const hint = document.getElementById('connectorSaved');
+      if (hint) {
+        hint.textContent = '已保存';
+        hint.classList.add('show');
+        clearTimeout(state.connectorSavedTimer);
+        state.connectorSavedTimer = setTimeout(() => hint.classList.remove('show'), 1600);
+      }
+    }
+  } catch (e) {
+    state.cfg = Object.assign({}, state.cfg, { connectorName: prevName });
+    syncPageSig();
+    if (input) input.value = prevName;
+    toast('保存连接器名称失败：' + friendlyError(e, 'save_config'), 'danger', 3600);
+  }
 }
 
 async function addProjectFlow() {
@@ -782,7 +797,7 @@ function handleApprovalNotifications() {
     playChime(riskHigh ? 'high' : 'normal', state.cfg.soundVolume);
   }
   const summary = snippet((first && (first.summary || first.action)) || '本机操作', 64);
-  invoke('notify_if_hidden', { title: 'Gemini Bridge · 待审批', body: summary }).catch(() => {});
+  invoke('notify_if_hidden', { title: 'Gemini Bridge 待审批', body: summary }).catch(() => {});
   if (state.booted && state.page !== 'approvals') toast('有新的本机操作待确认', 'warn', 2400);
 }
 
@@ -971,6 +986,7 @@ function syncPageSig() {
 function renderPage(force, animate = false) {
   if (!state.cfg) return;
   if (state.hotkeyRecording && state.page === 'settings' && !force) return;
+  if (!force && state.page === 'settings' && document.activeElement && document.activeElement.id === 'connectorName') return;
   const sig = pageSignature();
   if (!force && sig === state.pageSig) return;
   const pageEl = document.getElementById('page');
@@ -1036,8 +1052,7 @@ function overviewHTML() {
   } else if (ready) {
     dotClass = '';
     title = '已连接';
-    const hk = state.cfg.hotkeyEnabled ? `全局热键 ${displayHotkey(state.system.hotkey)}` : '热键已关闭';
-    footer = `当前项目 ${projName} · ${hk}`;
+    footer = `当前项目 ${projName}`;
   }
   const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
   let approvalsPreview = '';
@@ -1345,13 +1360,13 @@ async function injectCheckpoint(ckId, newChat) {
   try {
     if (Number(ck.chars || 0) > 3200) {
       const prompt = `${prefix}请调用 machine_load_checkpoint(checkpoint_id="${ck.id}") 读取交接检查点「${ck.title || ck.id}」${wsNote}，然后简明总结当前进度与下一步计划，等待我指示继续。\n快照摘要：${String(ck.preview || '').slice(0, 300)}\n`;
-      await pasteAction(prompt, `快照·${String(ck.title || ck.id).slice(0, 12)}`, newChat);
+      await pasteAction(prompt, `快照 ${String(ck.title || ck.id).slice(0, 12)}`, newChat);
       return;
     }
     const res = await bridge('memory.checkpoint_read', { id: ck.id, maxChars: 3200 });
     const body = String((res && res.body) || ck.preview || '');
     const prompt = `${prefix}以下是我从本机检查点「${ck.title || ck.id}」（ID: ${ck.id}）${wsNote}注入的交接上下文，请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${body}\n`;
-    await pasteAction(prompt, `快照·${String(ck.title || ck.id).slice(0, 12)}`, newChat);
+    await pasteAction(prompt, `快照 ${String(ck.title || ck.id).slice(0, 12)}`, newChat);
   } catch (e) {
     toast('读取检查点失败：' + friendlyError(e), 'danger', 3600);
   }
@@ -1361,7 +1376,7 @@ async function injectMemory(memId, newChat) {
   const data = state.memory.data || {};
   const rec = (data.memories || []).find((m) => m.id === memId);
   if (!rec) { toast('未找到该记忆', 'danger'); return; }
-  await pasteAction(buildMemoriesPrompt([rec]), `注入·${String(rec.title || '').slice(0, 12)}`, newChat);
+  await pasteAction(buildMemoriesPrompt([rec]), `注入 ${String(rec.title || '').slice(0, 12)}`, newChat);
 }
 
 async function injectProject(project, newChat) {
@@ -1370,7 +1385,7 @@ async function injectProject(project, newChat) {
   const pins = all.filter((m) => m.kind === 'pin');
   const extras = all.filter((m) => m.kind !== 'pin').slice(0, 3);
   const chosen = (pins.length ? pins.slice(0, 8).concat(extras) : all.slice(0, 8)).slice(0, 10);
-  await pasteAction(buildMemoriesPrompt(chosen), `项目包·${String(project).slice(0, 12)}`, newChat);
+  await pasteAction(buildMemoriesPrompt(chosen), `项目包 ${String(project).slice(0, 12)}`, newChat);
 }
 
 /* ---------------- 权限页 ---------------- */
@@ -1415,8 +1430,6 @@ function permissionsHTML() {
 function settingsHTML() {
   const c = state.cfg;
   const header = pageHeader('设置');
-  const hkInfo = hotkeyStatusInfo();
-  const hotkeyCls = hkInfo.danger ? 'danger' : '';
   const themeOpts = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
     `<button type="button" role="radio" aria-checked="${c.theme === v}" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
   const toggleRow = (title, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div></div>
@@ -1431,11 +1444,17 @@ function settingsHTML() {
   const projectName = state.selectedProjectId || '未登记项目';
   return `${header}
     <div class="section-title">连接</div>
-    <div class="card tight">
+    <div class="card tight" id="connectorCard">
       <div class="row">
         <div class="row-left"><div class="row-title">连接器名称</div></div>
-        <div class="row-control"><input class="input" id="connectorName" aria-label="连接器名称" style="width:170px" value="${esc(c.connectorName)}"><button type="button" class="btn primary sm" id="saveConnector" data-action="save-connector" disabled>保存</button></div>
+        <div class="row-control">
+          <input class="input" id="connectorName" aria-label="连接器名称" style="width:170px" value="${esc(c.connectorName)}">
+          <span class="save-hint" id="connectorSaved" aria-live="polite"></span>
+        </div>
       </div>
+    </div>
+    <div class="group-footer">连接器名称需与 Gemini 内的连接器一致。</div>
+    <div class="card tight" id="hotkeyCard">
       <div class="row">
         <div class="row-left"><div class="row-title">全局热键</div></div>
         <div class="row-control">
@@ -1443,10 +1462,6 @@ function settingsHTML() {
           <button type="button" class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button>
         </div>
       </div>
-    </div>
-    <div class="group-footer">
-      <div>连接器名称需与 Gemini 内的连接器一致。</div>
-      <div id="hotkeyDesc" class="${hotkeyCls}">${esc(hkInfo.text)}</div>
     </div>
     <div class="section-title">项目</div>
     <div class="card tight">
@@ -1460,7 +1475,7 @@ function settingsHTML() {
         </div>
       </div>
     </div>
-    <div class="group-footer">当前项目用于首页展示与默认权限分组；可切换已登记项目，或选择本机文件夹添加项目。</div>
+    <div class="group-footer">当前项目用于首页展示与默认权限分组。可切换已登记项目，也可选择本机文件夹添加项目。</div>
     <div class="section-title">通用</div>
     <div class="card tight">
       ${toggleRow('直接粘贴进 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
@@ -1490,10 +1505,10 @@ function settingsHTML() {
         </div>
       </div>
     </div>
-    <div class="group-footer">检查更新通过 GitHub Releases 获取版本；发现新版本时会打开下载页，由你手动下载安装。</div>
+    <div class="group-footer">检查更新通过 GitHub Releases 获取版本。发现新版本时会打开下载页，由你手动下载安装。</div>
     <div class="card">
       <div class="settings-actions">
-        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version} · 关闭窗口后会最小化到托盘继续运行。</div></div>
+        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version}。关闭窗口后会最小化到托盘继续运行。</div></div>
         <button type="button" class="btn destructive sm" data-action="quit-app">退出应用</button>
       </div>
     </div>`;
@@ -1539,6 +1554,21 @@ async function setPolicyField(el) {
   const policies = (state.dashboard && state.dashboard.policies) || [];
   const entry = policies.find((p) => String(p.projectId) === pid);
   if (!entry) return;
+  const currentVal = key.startsWith('plugin:')
+    ? (((entry.policy || {}).plugins || {})[key.split(':')[1]] || 'ask')
+    : ((entry.policy || {})[key] || 'ask');
+  if (currentVal === val) return;
+  if (state.cfg.autoApproveAll) {
+    state.cfg = Object.assign({}, state.cfg, { autoApproveAll: false });
+    const autoSwitch = document.querySelector('[data-action="toggle-auto-approve"]');
+    if (autoSwitch) {
+      autoSwitch.classList.remove('on');
+      autoSwitch.setAttribute('aria-checked', 'false');
+    }
+    syncPageSig();
+    await saveConfig({ autoApproveAll: false });
+    syncPageSig();
+  }
   const prevPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
   const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
   if (key.startsWith('plugin:')) {
@@ -1620,7 +1650,6 @@ async function toggleSetting(key, el) {
     } catch (_) {
       state.system.hotkeyRegistered = false;
     }
-    updateHotkeyDescUi();
     updateHotkeyRecorderUi();
     if (next && state.system.hotkeyRegistered === false) {
       toast('全局热键注册失败：可能已被其他程序占用', 'warn', 2600);
@@ -1692,22 +1721,6 @@ async function handleAction(action, el) {
       await saveConfig({ currentProject: id });
       state.pageSig = '';
       renderPage(true);
-      break;
-    }
-    case 'save-connector': {
-      const input = document.getElementById('connectorName');
-      const name = (input ? input.value : '').trim() || 'Gemini Bridge';
-      if (input) input.value = name;
-      if (name === state.cfg.connectorName) {
-        const sb = document.getElementById('saveConnector');
-        if (sb) sb.disabled = true;
-        break;
-      }
-      await saveConfig({ connectorName: name });
-      toast('连接器名称已保存', 'ok', 2200);
-      const sb = document.getElementById('saveConnector');
-      if (sb) sb.disabled = true;
-      syncPageSig();
       break;
     }
     case 'set-theme': {
@@ -1908,16 +1921,22 @@ function bindEvents() {
       state.memory.search = t.value;
       renderMemoryList(false);
     } else if (t.id === 'connectorName') {
-      const sb = document.getElementById('saveConnector');
-      if (sb) {
-        const name = t.value.trim() || 'Gemini Bridge';
-        sb.disabled = name === state.cfg.connectorName;
-      }
+      clearTimeout(state.connectorTimer);
+      const hint = document.getElementById('connectorSaved');
+      if (hint) hint.classList.remove('show');
+      state.connectorTimer = setTimeout(() => { saveConnectorName(t.value); }, 550);
     } else if (t.id === 'volumeSlider') {
       const v = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
       t.style.setProperty('--val', v + '%');
       const lbl = document.getElementById('volumeLabel');
       if (lbl) lbl.textContent = v + '%';
+    }
+  });
+  pageEl.addEventListener('focusout', (e) => {
+    const t = e.target;
+    if (t && t.id === 'connectorName') {
+      clearTimeout(state.connectorTimer);
+      saveConnectorName(t.value);
     }
   });
   pageEl.addEventListener('change', async (e) => {
@@ -1939,9 +1958,16 @@ function bindEvents() {
     if (e.target && e.target.id === 'volumeSlider' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
       popSlider(e.target);
     }
-    if (e.target && e.target.id === 'connectorName' && e.key === 'Enter') {
-      e.preventDefault();
-      handleAction('save-connector', e.target);
+    if (e.target && e.target.id === 'connectorName') {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(state.connectorTimer);
+        saveConnectorName(e.target.value);
+      } else if (e.key === 'Escape') {
+        clearTimeout(state.connectorTimer);
+        e.target.value = state.cfg.connectorName;
+        e.target.blur();
+      }
     } else if (e.target && e.target.id === 'memSearch' && e.key === 'Escape') {
       e.target.value = '';
       state.memory.search = '';
