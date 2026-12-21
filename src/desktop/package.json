@@ -1,7 +1,7 @@
 {
   "name": "gemini-bridge-desktop",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Gemini Bridge Desktop — Tauri 2 + WebView2 桌面伴侣",
   "scripts": {
     "tauri": "tauri",

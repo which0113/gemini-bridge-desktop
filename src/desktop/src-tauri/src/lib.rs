@@ -225,6 +225,7 @@ fn spawn_native_host(state_dir: &Path) -> Result<Child, String> {
     }
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/D", "/C", "call"]).arg(&host);
+    cmd.current_dir(state_dir);
     cmd.env("GEMINI_BRIDGE_STATE_DIR", state_dir);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -280,12 +281,13 @@ fn call_bridge(state: &RuntimeState, request: &Value) -> Result<Value, String> {
         .lock()
         .map_err(|_| "Bridge 状态锁异常".to_string())?;
     let mut last_err = String::new();
-    for _attempt in 0..2 {
+    for attempt in 0..3 {
         if guard.is_none() {
             match spawn_native_host(&state_dir) {
                 Ok(child) => *guard = Some(child),
                 Err(e) => {
                     last_err = e;
+                    std::thread::sleep(Duration::from_millis(120 * (attempt + 1)));
                     continue;
                 }
             }
@@ -298,6 +300,9 @@ fn call_bridge(state: &RuntimeState, request: &Value) -> Result<Value, String> {
                 if let Some(mut c) = guard.take() {
                     let _ = c.kill();
                     let _ = c.wait();
+                }
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(150 * (attempt + 1)));
                 }
             }
         }

@@ -10,7 +10,7 @@
 gemini-bridge-desktop/
 ├── README.md                  本文件
 ├── src/
-│   ├── desktop/               Gemini Bridge Desktop v0.3.0（Tauri 2：Rust 核心 + 原生 WebView2 前端）
+│   ├── desktop/               Gemini Bridge Desktop v0.3.1（Tauri 2：Rust 核心 + 原生 WebView2 前端）
 │   │   ├── package.json       Tauri CLI 脚本（npm run build）
 │   │   ├── web/               前端：index.html / styles.css / app.js（无框架，调用 Tauri 注入的 window.__TAURI__）
 │   │   └── src-tauri/         Rust 核心：窗口、托盘、全局热键、剪贴板、Native Host 桥、配置持久化
@@ -86,8 +86,11 @@ Gemini Bridge Desktop 桌面程序（src/desktop：Tauri 2 + WebView2）
 - **关闭窗口 = 最小化到系统托盘**，程序继续后台常驻接收审批与热键；从托盘右键「退出 Gemini Bridge」或设置页「退出应用」才彻底退出。
 - **全局热键 `Alt + Shift + G`**：任意窗口按下即可把 `@Gemini Bridge ` 自动贴入 Gemini 输入框；若该热键已被其他程序占用，会自动回退到 `Alt + Shift + F9` 并在界面标注「已回退」；也可用环境变量 `GB_HOTKEY` 指定（如 `GB_HOTKEY=Ctrl+Alt+G`）。
 - **系统托盘**：左键切换窗口显隐；右键菜单（显示窗口、贴 @（显示当前生效热键）、打开记忆管理台、打开设置、退出）；新审批到达或关闭到托盘时弹出系统通知。
-- **键盘可访问性**：`Ctrl+1`–`Ctrl+5` 切换页面、`Ctrl+,` 打开设置、`F5` 刷新、`Esc` 退出搜索/关闭对话框；破坏性操作（拒绝全部、恢复默认策略等）默认焦点在「取消」。
-- **外观**：默认跟随 Windows 浅色 / 深色模式，也可手动切换；布局随 WebView2 缩放自适应。
+- **键盘可访问性**：`Ctrl+1`–`Ctrl+5` 切换页面、`Ctrl+,` 打开设置、`F5` 刷新、`Esc` 退出搜索/关闭对话框；对话框内焦点循环、关闭后焦点归还触发按钮；分段控件支持方向键切换；统一的键盘焦点环。
+- **内联状态与友好错误**：记忆页首次加载显示「正在读取记忆…」，读取失败时在页面内给出中文原因与「重试」按钮（不暴露原始英文异常）；已有数据刷新失败时保留旧数据并显示可重试的错误条；连接建立前显示「正在连接」而不是误报未连接。
+- **克制的提示**：提示条与空状态只保留文字与语义色，不使用 ✓ / ✕ 等字符；常规刷新等可预期的成功不再弹出提示。
+- **无障碍偏好**：遵循系统「减少动态效果」与「增强对比度」设置；所有常见控件都有可见焦点与可读标签。
+- **外观**：默认跟随 Windows 浅色 / 深色模式，也可手动切换；布局随 WebView2 缩放自适应；统一行高，避免中文字符底部被裁切。
 - **单实例**：重复启动不会出现多个窗口，而是把已有窗口唤到前台。
 - **窗口几何记忆**：关闭时保存大小与位置（物理像素），下次启动恢复。
 - 首次启动不弹窗打扰（窗口初始隐藏，由托盘或再次启动唤出）；支持 `--minimized` 以最小化方式启动。
@@ -176,7 +179,7 @@ scripts\build-installer.bat
 脚本会执行 `npm install` 与 `npx tauri build`，产物为：
 
 - 可执行文件：`src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe`
-- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.3.0_x64-setup.exe`
+- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.3.1_x64-setup.exe`
 
 安装包按当前用户安装（无需管理员），自动安装 WebView2 运行时（若缺失）。也可以直接运行 `src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe` 免安装使用。
 

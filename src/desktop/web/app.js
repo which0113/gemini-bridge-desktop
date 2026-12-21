@@ -57,7 +57,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.3.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.3.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -71,7 +71,7 @@ const state = {
   seenApprovalIds: new Set(),
   activeCallIds: new Set(),
   activeCallSince: 0,
-  memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false },
+  memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '' },
   pageSig: '',
   polling: false,
   pollTimer: null,
@@ -79,6 +79,7 @@ const state = {
   toastTimer: null,
   modalMode: '',
   modalResolve: null,
+  modalReturnFocus: null,
   booted: false,
 };
 
@@ -92,6 +93,29 @@ function errText(e) {
   if (typeof e === 'string') return e;
   if (e.message) return String(e.message);
   try { return JSON.stringify(e); } catch (_) { return String(e); }
+}
+// 把后端 / 网络的技术错误翻译成用户能理解、知道下一步怎么做的话（不暴露原始英文异常）
+function friendlyError(e, op = '') {
+  const raw = errText(e).trim();
+  const lower = raw.toLowerCase();
+  if (!raw) return '操作未完成，请稍后重试。';
+  if (lower.includes('unknown native operation')) {
+    if (op === 'memory.list') return '当前后端版本较旧，暂不支持读取记忆。请更新后端后重试。';
+    return '当前后端版本较旧，暂不支持此操作。请更新后端后重试。';
+  }
+  if (lower.includes('unexpected or missing native message fields') || lower.includes('invalid_request')) {
+    return '请求未通过校验，请确认桌面端与后端版本一致后重试。';
+  }
+  if (lower.includes('invalid cursor') || lower.includes('invalid_cursor')) return '列表已发生变化，请重试。';
+  if (raw.includes('Native Host 入口')) return '未找到本机后端入口，请确认 Gemini Bridge 后端已正确安装。';
+  if (raw.includes('Native Host') || lower.includes('failed to fill whole buffer') || lower.includes('broken pipe')) {
+    return '与本机后端通信中断，请重试；若仍失败，请重启 Gemini Bridge 后端服务。';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network error') || lower.includes('load failed')) {
+    return '网络连接失败，请检查网络后重试。';
+  }
+  if (/^http \d+/i.test(raw)) return `服务暂时不可用（${raw}），请稍后重试。`;
+  return raw;
 }
 function hhmm() {
   const d = new Date();
@@ -140,7 +164,7 @@ async function saveConfig(patch) {
     state.cfg = saved;
     return saved;
   } catch (e) {
-    toast('保存设置失败：' + errText(e), 'danger', 3500);
+    toast('保存设置失败：' + friendlyError(e, 'save_config'), 'danger', 4500);
     return state.cfg;
   }
 }
@@ -155,17 +179,24 @@ async function refreshSystemStatus() {
 
 function toast(text, tone = 'ok', duration = 2800) {
   const el = document.getElementById('toast');
-  el.className = 'toast ' + (tone === 'ok' ? '' : tone);
-  el.querySelector('.glyph').textContent = tone === 'ok' ? '✓' : (tone === 'danger' ? '✕' : '!');
-  el.querySelector('.msg').textContent = text;
+  if (!el) return;
+  const msg = el.querySelector('.msg');
+  el.className = 'toast ' + (tone === 'ok' ? 'ok' : tone);
+  if (msg) msg.textContent = text;
   el.hidden = false;
   void el.offsetWidth;
   el.classList.add('show');
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => {
-    el.classList.remove('show');
-    setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 180);
-  }, duration);
+  // 出错信息稍作停留；时间到后自动淡出，也可点击提示立即关闭
+  const ms = tone === 'danger' ? Math.max(duration, 4500) : duration;
+  state.toastTimer = setTimeout(hideToast, ms);
+}
+function hideToast() {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  clearTimeout(state.toastTimer);
+  el.classList.remove('show');
+  setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 200);
 }
 
 let audioCtx = null;
@@ -205,23 +236,37 @@ function hideModal(result) {
   backdrop.hidden = true;
   dialog.innerHTML = '';
   dialog.className = 'dialog';
+  dialog.removeAttribute('role');
+  dialog.removeAttribute('aria-modal');
+  dialog.removeAttribute('aria-labelledby');
+  dialog.removeAttribute('aria-describedby');
   const mode = state.modalMode;
   state.modalMode = '';
   const resolve = state.modalResolve;
   state.modalResolve = null;
+  const back = state.modalReturnFocus;
+  state.modalReturnFocus = null;
   if (mode === 'confirm' && resolve) resolve(Boolean(result));
+  if (back && typeof back.focus === 'function' && document.contains(back)) {
+    setTimeout(() => { try { back.focus(); } catch (_) { /* ignore */ } }, 0);
+  }
 }
 
 function confirmDialog({ title, message, confirmLabel = '确定', destructive = false }) {
   return new Promise((resolve) => {
     const backdrop = document.getElementById('backdrop');
     const dialog = document.getElementById('dialog');
+    state.modalReturnFocus = document.activeElement;
     state.modalMode = 'confirm';
     state.modalResolve = resolve;
     dialog.className = 'dialog';
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'dialogTitle');
+    dialog.setAttribute('aria-describedby', 'dialogMessage');
     dialog.innerHTML = `
-      <h3 class="dialog-title">${esc(title)}</h3>
-      <p class="dialog-message">${esc(message)}</p>
+      <h3 class="dialog-title" id="dialogTitle">${esc(title)}</h3>
+      <p class="dialog-message" id="dialogMessage">${esc(message)}</p>
       <div class="dialog-actions">
         <button class="btn secondary sm" data-dialog="cancel">取消</button>
         <button class="btn ${destructive ? 'destructive' : 'primary'} sm" data-dialog="ok">${esc(confirmLabel)}</button>
@@ -239,13 +284,17 @@ function confirmDialog({ title, message, confirmLabel = '确定', destructive = 
 function openMemoryEditor(rec) {
   const backdrop = document.getElementById('backdrop');
   const dialog = document.getElementById('dialog');
+  state.modalReturnFocus = document.activeElement;
   state.modalMode = 'editor';
   state.modalResolve = null;
   const editing = Boolean(rec && rec.id);
   const kinds = [['pin', '置顶'], ['pitfall', '避坑'], ['asset', '资产'], ['fact', '事实']];
   dialog.className = 'dialog wide';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', 'dialogTitle');
   dialog.innerHTML = `
-    <h3 class="dialog-title">${editing ? '编辑记忆' : '新建记忆'}</h3>
+    <h3 class="dialog-title" id="dialogTitle">${editing ? '编辑记忆' : '新建记忆'}</h3>
     <div class="form-field">
       <label for="mTitle">标题</label>
       <input class="input" id="mTitle" maxlength="120" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
@@ -274,25 +323,33 @@ function openMemoryEditor(rec) {
       <label for="mRefs">关联文件路径（每行一个）</label>
       <textarea class="input" id="mRefs" rows="2" placeholder="D:\\path\\to\\file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
     </div>
-    <div class="form-error" id="mError"></div>
+    <div class="form-error" id="mError" role="alert"></div>
     <div class="dialog-actions">
       <button class="btn secondary sm" id="mCancel">取消</button>
       <button class="btn primary sm" id="mSave">${editing ? '保存修改' : '保存记忆'}</button>
     </div>`;
   backdrop.hidden = false;
   const errEl = dialog.querySelector('#mError');
+  const saveBtn = dialog.querySelector('#mSave');
+  let saving = false;
   dialog.querySelector('#mCancel').onclick = () => hideModal(false);
-  dialog.querySelector('#mSave').onclick = async () => {
-    const title = dialog.querySelector('#mTitle').value.trim();
-    const content = dialog.querySelector('#mContent').value.trim();
-    if (!title) { errEl.textContent = '请填写记忆标题。'; return; }
-    if (!content) { errEl.textContent = '请填写记忆正文。'; return; }
+  const save = async () => {
+    if (saving) return;
+    const titleEl = dialog.querySelector('#mTitle');
+    const contentEl = dialog.querySelector('#mContent');
+    const title = titleEl.value.trim();
+    const content = contentEl.value.trim();
+    if (!title) { errEl.textContent = '请填写记忆标题。'; titleEl.focus(); return; }
+    if (!content) { errEl.textContent = '请填写记忆正文。'; contentEl.focus(); return; }
     const kind = dialog.querySelector('#mKind').value;
     const project = dialog.querySelector('#mProject').value.trim() || 'global';
     const tags = dialog.querySelector('#mTags').value.trim();
     const refs = dialog.querySelector('#mRefs').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const payload = { title, content, kind, project, tags, refs };
     if (editing) payload.id = rec.id;
+    saving = true;
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
     try {
       errEl.textContent = '';
       await bridge('memory.save', payload);
@@ -302,9 +359,18 @@ function openMemoryEditor(rec) {
       await refreshAndRender(false);
       if (state.page === 'memory') renderMemoryList();
     } catch (e) {
-      errEl.textContent = '保存失败：' + errText(e);
+      errEl.textContent = '保存失败：' + friendlyError(e, 'memory.save');
+      saveBtn.disabled = false;
+      saveBtn.textContent = editing ? '保存修改' : '保存记忆';
+      saving = false;
     }
   };
+  saveBtn.onclick = save;
+  dialog.querySelectorAll('input').forEach((input) => {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); save(); }
+    });
+  });
   setTimeout(() => {
     const t = dialog.querySelector('#mTitle');
     if (t) t.focus();
@@ -319,7 +385,7 @@ async function fetchBackend() {
     dash = await bridge('dashboard.get');
     state.lastError = '';
   } catch (e) {
-    state.lastError = errText(e);
+    state.lastError = friendlyError(e, 'dashboard.get');
     state.dashboard = null;
     state.approvals = [];
     state.activities = [];
@@ -333,7 +399,7 @@ async function fetchBackend() {
       const a = await bridge('approvals.list');
       pending = (a.items || []).filter(isPending);
     } catch (e) {
-      state.lastError = errText(e);
+      state.lastError = friendlyError(e, 'approvals.list');
     }
     if (state.cfg.autoApproveAll && pending.length) {
       let lastApproved = null;
@@ -420,10 +486,8 @@ async function pollTick() {
   try {
     await fetchBackend();
     state.lastPollHHMM = hhmm();
-    if (state.manualRefresh) {
-      state.manualRefresh = false;
-      toast('已刷新', 'ok', 1400);
-    }
+    state.manualRefresh = false;
+    state.lastPollHHMM = hhmm();
     state.booted = true;
     renderNav();
     renderPage(false);
@@ -450,10 +514,11 @@ async function manualRefresh() {
 
 function renderNav() {
   const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
+  const checking = !state.dashboard && !state.lastError;
   const sub = document.getElementById('sideStatus');
   if (sub) {
-    sub.textContent = `桌面伴侣 v${state.system.version} · ${ready ? '已连接' : '未连接'}`;
-    sub.className = 'sub ' + (ready ? 'ok' : 'err');
+    sub.textContent = `桌面伴侣 v${state.system.version} · ${ready ? '已连接' : (checking ? '连接中…' : '未连接')}`;
+    sub.className = 'sub ' + (ready ? 'ok' : (checking ? '' : 'err'));
   }
   const nav = document.getElementById('nav');
   if (!nav) return;
@@ -461,7 +526,8 @@ function renderNav() {
     const selected = state.page === item.id ? ' selected' : '';
     const badge = item.id === 'approvals' && state.approvals.length
       ? `<span class="nav-badge">${state.approvals.length > 99 ? '99+' : state.approvals.length}</span>` : '';
-    return `<button class="nav-item${selected}" data-page="${item.id}">${item.icon}<span class="label">${item.label}</span>${badge}</button>`;
+    const aria = state.page === item.id ? ' aria-current="page"' : '';
+    return `<button type="button" class="nav-item${selected}" data-page="${item.id}"${aria}>${item.icon}<span class="label">${item.label}</span>${badge}</button>`;
   }).join('');
 }
 
@@ -568,8 +634,13 @@ function overviewHTML() {
   const projName = (proj && proj.id) || '未登记项目';
   const active = d.activeCalls || [];
   const ready = svc.state === 'ready' && !state.lastError;
+  const checking = !state.dashboard && !state.lastError;
   let dotClass = 'danger', title = '未连接到本机服务', desc = state.lastError || '请确认 GeminiBridgeMCPService 服务正在运行（端口 47645），稍后会自动重试。';
-  if (state.approvals.length) {
+  if (checking) {
+    dotClass = 'accent pulse';
+    title = '正在连接本机服务';
+    desc = '正在读取本机 MCP 服务状态…';
+  } else if (state.approvals.length) {
     dotClass = 'warn';
     title = `等待确认（${state.approvals.length} 项）`;
     desc = '允许或拒绝后，Gemini 才会继续执行本机操作。';
@@ -670,7 +741,6 @@ function approvalsHTML() {
   const header = pageHeader('审批', '以下本机操作正在等待你的确认。允许后 Gemini 才会继续执行。');
   if (!state.approvals.length) {
     return header + `<div class="card empty-card">
-      <div class="empty-icon">✓</div>
       <div class="empty-title">没有待审批的操作</div>
       <div class="empty-desc">需要你确认的本机工具调用会出现在这里，并会播放提示音提醒。</div>
       <button class="btn secondary sm" data-page="permissions">打开权限设置</button>
@@ -687,17 +757,20 @@ function memoryInfo() {
 
 async function loadMemory(force = false) {
   if (state.memory.loading) return;
-  if (state.memory.loaded && !force) return;
+  if (state.memory.loaded && !force && !state.memory.error) return;
   state.memory.loading = true;
+  state.memory.error = '';
+  if (state.page === 'memory') renderMemoryList();
   try {
     const data = await bridge('memory.list', { limit: 300 });
     state.memory.data = data || { memories: [], projects: [], checkpoints: [], memoryInfo: {} };
     state.memory.loaded = true;
+    state.memory.error = '';
   } catch (e) {
-    if (!state.memory.data) state.memory.data = { memories: [], projects: [], checkpoints: [], memoryInfo: {} };
-    toast('读取记忆失败：' + errText(e), 'danger', 3200);
+    state.memory.error = friendlyError(e, 'memory.list');
   } finally {
     state.memory.loading = false;
+    if (state.page === 'memory') renderMemoryList();
   }
 }
 
@@ -707,11 +780,14 @@ function memoryHTML() {
   const header = pageHeader('记忆', '浏览、搜索并一键注入项目记忆与检查点快照。',
     '<button class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button><button class="btn primary sm" data-action="mem-new">新建记忆</button>');
   const tabs = [['memories', '记忆'], ['checkpoints', '快照'], ['projects', '项目包']].map(([v, l]) =>
-    `<button class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
+    `<button role="tab" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
   return `${header}
     <div class="toolbar">
-      <input class="input grow" id="memSearch" type="search" placeholder="搜索记忆标题、正文或路径…" value="${esc(state.memory.search)}">
-      <div class="seg" role="tablist">${tabs}</div>
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input class="input" id="memSearch" type="search" aria-label="搜索记忆" placeholder="搜索记忆标题、正文或路径…" value="${esc(state.memory.search)}">
+      </div>
+      <div class="seg" role="tablist" aria-label="记忆视图">${tabs}</div>
     </div>
     <div id="memList"></div>
     <div class="card">
@@ -732,17 +808,35 @@ function memoryHTML() {
 function renderMemoryList() {
   const listEl = document.getElementById('memList');
   if (!listEl) return;
+  if (state.memory.loading && !state.memory.loaded) {
+    listEl.innerHTML = `<div class="card state-card"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在读取记忆…</span></div></div>`;
+    return;
+  }
+  if (state.memory.error && !state.memory.loaded) {
+    listEl.innerHTML = `<div class="card state-card">
+      <div class="state-title">无法读取记忆</div>
+      <div class="state-desc">${esc(state.memory.error)}</div>
+      <button class="btn primary sm" data-action="mem-retry">重试</button>
+    </div>`;
+    return;
+  }
   const data = state.memory.data || { memories: [], checkpoints: [], projects: [] };
   const q = state.memory.search.trim().toLowerCase();
   const tab = state.memory.tab;
   const matches = (parts) => !q || parts.join(' ').toLowerCase().includes(q);
+  const errBanner = state.memory.error
+    ? `<div class="inline-error" role="alert"><span>${esc(state.memory.error)}</span><button class="btn ghost sm" data-action="mem-retry">重试</button></div>`
+    : '';
+  const clearBtn = q ? '<button class="btn secondary sm" data-action="mem-clear-search">清除搜索</button>' : '';
+  let out = errBanner;
   if (tab === 'checkpoints') {
     const items = (data.checkpoints || []).filter((c) => matches([c.id, c.title, c.workspace, c.preview]));
     if (!items.length) {
-      listEl.innerHTML = `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「/compact 存档」生成检查点。'}</div></div>`;
+      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「/compact 存档」生成检查点。'}</div>${clearBtn}</div>`;
+      listEl.innerHTML = out;
       return;
     }
-    listEl.innerHTML = items.slice(0, 40).map((c) => `<div class="card">
+    out += items.slice(0, 40).map((c) => `<div class="card">
       <div class="mem-card-head">
         <div class="mem-meta"><span class="mem-kind accent">${c.auto ? '自动快照' : '检查点'}</span><span>${esc(String(c.createdAt || '').slice(0, 16))}</span></div>
         <div class="mem-actions">
@@ -754,16 +848,18 @@ function renderMemoryList() {
       <div class="mem-title">${esc(c.title || c.id)}</div>
       ${c.preview ? `<div class="mem-snippet">${esc(snippet(c.preview, 110))}</div>` : ''}
     </div>`).join('');
+    listEl.innerHTML = out;
     return;
   }
   if (tab === 'projects') {
     let items = data.projects || [];
     if (q) items = items.filter((p) => String(p.name || '').toLowerCase().includes(q));
     if (!items.length) {
-      listEl.innerHTML = `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的项目记忆库' : '还没有项目记忆库'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '在 Gemini 中保存记忆后会自动按项目分组。'}</div></div>`;
+      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的项目记忆库' : '还没有项目记忆库'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '在 Gemini 中保存记忆后会自动按项目分组。'}</div>${clearBtn}</div>`;
+      listEl.innerHTML = out;
       return;
     }
-    listEl.innerHTML = items.slice(0, 30).map((p) => `<div class="card">
+    out += items.slice(0, 30).map((p) => `<div class="card">
       <div class="mem-active-row">
         <div><div class="mem-title" style="margin:0">${esc(p.name)}</div><div class="mem-snippet" style="margin-top:3px">共 ${Number(p.count || 0)} 条记忆</div></div>
         <div class="mem-active-controls">
@@ -772,14 +868,19 @@ function renderMemoryList() {
         </div>
       </div>
     </div>`).join('');
+    listEl.innerHTML = out;
     return;
   }
-  const items = (data.memories || []).filter((m) => matches([m.title, m.content, m.project, (m.tags || []).join(' '), (m.refs || []).join(' ')]));
+  const items = (data.memories || []).filter((m) => {
+    const tags = Array.isArray(m.tags) ? m.tags : (m.tags ? String(m.tags).split(/[,，]/) : []);
+    return matches([m.title, m.content, m.project, tags.join(' '), (m.refs || []).join(' ')]);
+  });
   if (!items.length) {
-    listEl.innerHTML = `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的记忆' : '还没有记忆'}</div><div class="empty-desc">${q ? '换一个关键词试试，或按 Esc 清空搜索。' : '点击右上角「新建记忆」创建第一条本地记忆。'}</div></div>`;
+    out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的记忆' : '还没有记忆'}</div><div class="empty-desc">${q ? '换一个关键词试试，或按 Esc 清空搜索。' : '点击右上角「新建记忆」创建第一条本地记忆。'}</div>${clearBtn}</div>`;
+    listEl.innerHTML = out;
     return;
   }
-  listEl.innerHTML = items.slice(0, 40).map((m) => {
+  out += items.slice(0, 40).map((m) => {
     const [label, tone] = KIND_META[m.kind] || KIND_META.fact;
     const tags = Array.isArray(m.tags) ? m.tags : (m.tags ? String(m.tags).split(/[,，]/).map((x) => x.trim()).filter(Boolean) : []);
     return `<div class="card">
@@ -797,6 +898,7 @@ function renderMemoryList() {
       ${tags.length ? `<div class="mem-tags">标签：${esc(tags.join('、'))}</div>` : ''}
     </div>`;
   }).join('');
+  listEl.innerHTML = out;
 }
 
 function buildMemoriesPrompt(records) {
@@ -842,7 +944,7 @@ async function pasteAction(text, label, newChat = false) {
     });
     toast(`${label}：${msg}`, 'ok', 3200);
   } catch (e) {
-    toast(`${label} 失败：${errText(e)}`, 'danger', 3600);
+    toast(`${label} 失败：${friendlyError(e)}`, 'danger', 3600);
   }
 }
 
@@ -863,7 +965,7 @@ async function injectCheckpoint(ckId, newChat) {
     const prompt = `${prefix}以下是我从本机检查点「${ck.title || ck.id}」（ID: ${ck.id}）${wsNote}注入的交接上下文，请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${body}\n`;
     await pasteAction(prompt, `快照·${String(ck.title || ck.id).slice(0, 12)}`, newChat);
   } catch (e) {
-    toast('读取检查点失败：' + errText(e), 'danger', 3600);
+    toast('读取检查点失败：' + friendlyError(e), 'danger', 3600);
   }
 }
 
@@ -928,24 +1030,25 @@ function settingsHTML() {
   const c = state.cfg;
   const header = pageHeader('设置', '连接、通知、外观与软件更新。');
   const hkName = displayHotkey(state.system.hotkey);
-  let hotkeyDesc = `在任意窗口按下 ${hkName}，即可将 @连接器名 贴入 Gemini 输入框。`;
+  const mention = mentionPrefix(c.connectorName).trim();
+  let hotkeyDesc = `在任意窗口按下 ${hkName}，即可将 ${mention} 贴入 Gemini 输入框。`;
   if (!c.hotkeyEnabled) {
     hotkeyDesc = '全局热键已关闭。';
   } else if (state.system.hotkeyRegistered === false) {
     hotkeyDesc = '当前注册失败：快捷键可能被其他程序占用，可继续使用托盘或页面按钮。';
   } else if (c.hotkeyEnabled && state.system.hotkeyFallback) {
-    hotkeyDesc = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 @连接器名 贴入 Gemini 输入框。`;
+    hotkeyDesc = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 ${mention} 贴入 Gemini 输入框。`;
   }
   const hotkeyCls = c.hotkeyEnabled && state.system.hotkeyRegistered === false ? 'row-desc danger' : 'row-desc';
   const themeOpts = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
-    `<button class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
+    `<button type="button" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
   const toggleRow = (title, desc, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div><div class="row-desc">${desc}</div></div>
-    <div class="row-control"><button class="switch ${value ? 'on' : ''}" role="switch" aria-checked="${Boolean(value)}" aria-label="${title}" data-setting-toggle="${key}"><span class="knob"></span></button></div></div>`;
+    <div class="row-control"><button type="button" class="switch ${value ? 'on' : ''}" role="switch" aria-checked="${Boolean(value)}" aria-label="${title}" data-setting-toggle="${key}"><span class="knob"></span></button></div></div>`;
   const upd = state.updateInfo;
   let updTxt = `当前版本 v${state.system.version}`, updCls = 'muted', hasUpd = false;
   if (state.updateChecking) { updTxt = '正在检查更新…'; updCls = 'muted'; }
   else if (upd && upd.hasUpdate) { updTxt = `发现新版本 v${upd.latestVersion}（当前 v${state.system.version}）`; updCls = 'warn'; hasUpd = true; }
-  else if (upd && upd.error) { updTxt = `检查更新失败：${String(upd.error).slice(0, 40)}`; updCls = 'danger'; }
+  else if (upd && upd.error) { updTxt = `检查更新失败：${friendlyError(upd.error)}`; updCls = 'danger'; }
   else if (upd && upd.checked) { updTxt = `已是最新版本 v${state.system.version}`; updCls = 'ok'; }
   const releaseUrl = (upd && upd.releaseUrl) || 'https://github.com/which0113/gemini-bridge-desktop/releases';
   return `${header}
@@ -953,7 +1056,7 @@ function settingsHTML() {
     <div class="card tight">
       <div class="row">
         <div class="row-left"><div class="row-title">连接器名称</div><div class="row-desc">贴 @ 时使用的名称，需要与 Gemini 内的连接器名称一致。</div></div>
-        <div class="row-control"><input class="input" id="connectorName" style="width:170px" value="${esc(c.connectorName)}"><button class="btn primary sm" data-action="save-connector">保存</button></div>
+        <div class="row-control"><input class="input" id="connectorName" aria-label="连接器名称" style="width:170px" value="${esc(c.connectorName)}"><button type="button" class="btn primary sm" id="saveConnector" data-action="save-connector" disabled>保存</button></div>
       </div>
       <div class="row">
         <div class="row-left"><div class="row-title">全局热键</div><div class="${hotkeyCls}" id="hotkeyDesc">${esc(hotkeyDesc)}</div></div>
@@ -1004,7 +1107,7 @@ async function submitApproval(id, decision) {
     toast(decision === 'deny' ? '已拒绝该操作' : '已批准并放行', 'ok');
     await refreshAndRender(true);
   } catch (e) {
-    toast('审批提交失败：' + errText(e), 'danger', 3500);
+    toast('审批提交失败：' + friendlyError(e), 'danger', 3500);
   }
 }
 
@@ -1045,7 +1148,7 @@ async function setPolicyField(el) {
     toast('权限已生效', 'ok', 1800);
     await refreshAndRender(true);
   } catch (e) {
-    toast('保存权限失败：' + errText(e), 'danger', 3500);
+    toast('保存权限失败：' + friendlyError(e), 'danger', 3500);
     await refreshAndRender(true);
   }
 }
@@ -1057,7 +1160,7 @@ async function setAutoApprove(enabled) {
       await bulkPolicy('allow', false);
       toast('已开启完全自动审批：所有本机 MCP 操作免确认放行', 'ok', 3200);
     } catch (e) {
-      toast('批量更新策略失败：' + errText(e), 'danger', 3600);
+      toast('批量更新策略失败：' + friendlyError(e), 'danger', 3600);
     }
     await refreshAndRender(true);
   } else {
@@ -1072,7 +1175,7 @@ async function resetPolicies() {
     await bulkPolicy('ask', true);
     toast('已恢复默认安全询问策略（只读保持允许）', 'ok', 3200);
   } catch (e) {
-    toast('批量更新策略失败：' + errText(e), 'danger', 3600);
+    toast('批量更新策略失败：' + friendlyError(e), 'danger', 3600);
   }
   await refreshAndRender(true);
 }
@@ -1096,11 +1199,12 @@ async function toggleSetting(key, el) {
     if (desc) {
       const failed = next && state.system.hotkeyRegistered === false;
       const hkName = displayHotkey(state.system.hotkey);
+      const mention = mentionPrefix(state.cfg.connectorName).trim();
       let descText;
       if (!next) descText = '全局热键已关闭。';
       else if (failed) descText = '当前注册失败：快捷键可能被其他程序占用，可继续使用托盘或页面按钮。';
-      else if (state.system.hotkeyFallback) descText = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 @连接器名 贴入 Gemini 输入框。`;
-      else descText = `在任意窗口按下 ${hkName}，即可将 @连接器名 贴入 Gemini 输入框。`;
+      else if (state.system.hotkeyFallback) descText = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 ${mention} 贴入 Gemini 输入框。`;
+      else descText = `在任意窗口按下 ${hkName}，即可将 ${mention} 贴入 Gemini 输入框。`;
       desc.textContent = descText;
       desc.className = failed ? 'row-desc danger' : 'row-desc';
     }
@@ -1130,8 +1234,8 @@ async function checkUpdate(force = false) {
       else if (force) toast(`当前已是最新版本 v${state.system.version}`, 'ok', 2400);
     }
   } catch (e) {
-    state.updateInfo = Object.assign({}, state.updateInfo || {}, { checked: true, error: errText(e) });
-    if (force) toast('检查更新失败：' + errText(e), 'danger', 3200);
+    state.updateInfo = Object.assign({}, state.updateInfo || {}, { checked: true, error: friendlyError(e) });
+    if (force) toast('检查更新失败：' + friendlyError(e), 'danger', 3200);
   } finally {
     state.updateChecking = false;
     if (state.page === 'settings') renderPage(true);
@@ -1165,10 +1269,16 @@ async function handleAction(action, el) {
     case 'save-connector': {
       const input = document.getElementById('connectorName');
       const name = (input ? input.value : '').trim() || 'Gemini Bridge';
-      state.cfg = Object.assign({}, state.cfg, { connectorName: name });
+      if (input) input.value = name;
+      if (name === state.cfg.connectorName) {
+        const sb = document.getElementById('saveConnector');
+        if (sb) sb.disabled = true;
+        break;
+      }
       await saveConfig({ connectorName: name });
-      toast('已保存连接器名称：' + state.cfg.connectorName, 'ok');
-      if (input) input.value = state.cfg.connectorName;
+      toast('连接器名称已保存', 'ok', 2200);
+      const sb = document.getElementById('saveConnector');
+      if (sb) sb.disabled = true;
       syncPageSig();
       break;
     }
@@ -1177,7 +1287,11 @@ async function handleAction(action, el) {
       await saveConfig({ theme });
       applyTheme();
       const seg = document.getElementById('themeSeg');
-      if (seg) seg.querySelectorAll('button').forEach((b) => b.classList.toggle('selected', b.dataset.theme === theme));
+      if (seg) seg.querySelectorAll('button').forEach((b) => {
+        const on = b.dataset.theme === theme;
+        b.classList.toggle('selected', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
       syncPageSig();
       break;
     }
@@ -1198,11 +1312,21 @@ async function handleAction(action, el) {
       break;
     case 'mem-open-dir':
       try { await bridge('memory.open_dir', { kind: 'memory' }); toast('已打开记忆文件夹', 'ok'); }
-      catch (e) { toast('打开目录失败：' + errText(e), 'danger', 3200); }
+      catch (e) { toast('打开目录失败：' + friendlyError(e), 'danger', 3200); }
       break;
     case 'mem-new':
       openMemoryEditor(null);
       break;
+    case 'mem-retry':
+      await loadMemory(true);
+      break;
+    case 'mem-clear-search': {
+      state.memory.search = '';
+      renderPage(true);
+      const searchEl = document.getElementById('memSearch');
+      if (searchEl) searchEl.focus();
+      break;
+    }
     case 'mem-edit': {
       const rec = ((state.memory.data && state.memory.data.memories) || []).find((m) => m.id === el.dataset.id);
       if (rec) openMemoryEditor(rec);
@@ -1218,7 +1342,7 @@ async function handleAction(action, el) {
         await loadMemory(true);
         await refreshAndRender(false);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('删除失败：' + errText(e), 'danger', 3500); }
+      } catch (e) { toast('删除失败：' + friendlyError(e), 'danger', 3500); }
       break;
     }
     case 'mem-inject':
@@ -1243,7 +1367,7 @@ async function handleAction(action, el) {
         await loadMemory(true);
         await refreshAndRender(false);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('删除失败：' + errText(e), 'danger', 3500); }
+      } catch (e) { toast('删除失败：' + friendlyError(e), 'danger', 3500); }
       break;
     }
     case 'proj-inject':
@@ -1264,7 +1388,7 @@ async function handleAction(action, el) {
         el.setAttribute('aria-checked', String(next));
         toast(`自动防失忆已${next ? '开启' : '关闭'}`, 'ok', 1800);
         await refreshAndRender(false);
-      } catch (e) { toast('切换失败：' + errText(e), 'danger', 3200); }
+      } catch (e) { toast('切换失败：' + friendlyError(e), 'danger', 3200); }
       break;
     }
     case 'mem-change-dir': {
@@ -1278,7 +1402,7 @@ async function handleAction(action, el) {
         await refreshAndRender(false);
         await loadMemory(true);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('更改位置失败：' + errText(e), 'danger', 3600); }
+      } catch (e) { toast('更改位置失败：' + friendlyError(e), 'danger', 3600); }
       break;
     }
     default:
@@ -1314,6 +1438,12 @@ function bindEvents() {
     if (t.id === 'memSearch') {
       state.memory.search = t.value;
       renderMemoryList();
+    } else if (t.id === 'connectorName') {
+      const sb = document.getElementById('saveConnector');
+      if (sb) {
+        const name = t.value.trim() || 'Gemini Bridge';
+        sb.disabled = name === state.cfg.connectorName;
+      }
     } else if (t.id === 'volumeSlider') {
       const v = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
       state.cfg.soundVolume = v;
@@ -1331,6 +1461,18 @@ function bindEvents() {
     }
   });
   pageEl.addEventListener('keydown', (e) => {
+    const segBtn = e.target.closest ? e.target.closest('.seg button') : null;
+    if (segBtn && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      const btns = [...segBtn.parentElement.querySelectorAll('button:not([disabled])')];
+      const idx = btns.indexOf(segBtn);
+      if (idx >= 0) {
+        e.preventDefault();
+        const step = (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1;
+        const next = btns[(idx + step + btns.length) % btns.length];
+        if (next) { next.focus(); next.click(); }
+      }
+      return;
+    }
     if (e.target && e.target.id === 'connectorName' && e.key === 'Enter') {
       e.preventDefault();
       handleAction('save-connector', e.target);
@@ -1340,15 +1482,33 @@ function bindEvents() {
       renderMemoryList();
     }
   });
+  const toastEl = document.getElementById('toast');
+  if (toastEl) toastEl.addEventListener('click', hideToast);
   const backdrop = document.getElementById('backdrop');
   backdrop.addEventListener('mousedown', (e) => {
     if (e.target === backdrop && state.modalMode) hideModal(false);
   });
   document.addEventListener('keydown', (e) => {
     if (state.modalMode) {
+      const dialog = document.getElementById('dialog');
       if (e.key === 'Escape') {
         e.preventDefault();
         hideModal(false);
+        return;
+      }
+      if (e.key === 'Tab' && dialog) {
+        const focusables = [...dialog.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+          .filter((el) => !el.disabled && el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
       return;
     }

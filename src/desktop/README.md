@@ -36,7 +36,7 @@ npm run build:debug       # 仅构建 debug 可执行文件
 产物：
 
 - `src-tauri/target/release/gemini-bridge-desktop.exe`
-- `src-tauri/target/release/bundle/nsis/Gemini Bridge_0.3.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/Gemini Bridge_0.3.1_x64-setup.exe`
 
 ## 运行时行为
 
