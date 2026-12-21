@@ -46,7 +46,7 @@ def session_tickets_disabled(directory=None, *, default=None) -> bool:
     return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def auto_memory_enabled(directory=None, *, default: bool = True) -> bool:
+def auto_memory_enabled(directory=None, *, default: bool = False) -> bool:
     prefs = read_preferences(directory)
     if isinstance(prefs.get("autoMemoryAnchor"), bool):
         return prefs["autoMemoryAnchor"]

@@ -62,6 +62,7 @@ struct AppConfig {
     auto_approve_all: bool,
     context_limit_tokens: i64,
     bridge_state_dir: String,
+    current_project: String,
     window_geometry: String,
 }
 
@@ -80,6 +81,7 @@ impl Default for AppConfig {
             auto_approve_all: false,
             context_limit_tokens: 256000,
             bridge_state_dir: String::new(),
+            current_project: String::new(),
             window_geometry: String::new(),
         }
     }
@@ -109,6 +111,7 @@ impl AppConfig {
             self.context_limit_tokens = 256000;
         }
         self.bridge_state_dir = self.bridge_state_dir.trim().to_string();
+        self.current_project = self.current_project.trim().chars().take(64).collect();
         let geom = self.window_geometry.trim().to_string();
         self.window_geometry = if parse_geometry(&geom).is_some() { geom } else { String::new() };
         self
