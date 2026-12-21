@@ -36,17 +36,17 @@ npm run build:debug       # 仅构建 debug 可执行文件
 产物：
 
 - `src-tauri/target/release/gemini-bridge-desktop.exe`
-- `src-tauri/target/release/bundle/nsis/Gemini Bridge_0.4.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/Gemini Bridge_0.4.1_x64-setup.exe`
 
 ## 运行时行为
 
 - 配置：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`
 - 启动参数：`--minimized` 不显示主窗口，仅驻留托盘
 - 单实例：命名互斥锁 + 查找已有窗口并唤到前台
-- 全局热键：优先 `GB_HOTKEY` 环境变量 → 默认 `Alt + Shift + G` → 被占用时自动回退 `Alt + Shift + F9`
+- 全局热键：可在设置页配置（默认 `Alt + Shift + G`；被占用时自动回退 `Alt + Shift + F9`；`GB_HOTKEY` 环境变量优先/锁定）
 - 关闭窗口：保存几何（`WxH+X+Y`，物理像素）并隐藏到托盘；托盘「退出」才真正结束进程并清理贴 @ 辅助进程
 - 原生标题栏：随配置的浅色 / 深色 / 跟随系统同步 `set_theme`
-- 响应式：最小 640×480，窄窗口侧栏收为图标栏，卡片/表单自动换行；编辑对话框限高滚动、文本框不可拖拽
+- 响应式：默认 880×600，最小 760×540，窄窗口侧栏收为图标栏，卡片/表单自动换行；编辑对话框限高滚动、文本框不可拖拽
 - 圆角：半径 10 / 14 / 22，CSS `corner-shape: squircle` 连续曲率（旧内核自动回退圆角）
 - 动效：页面进入淡入、分段滑块平移、列表淡入、自定义弹出选择器、滑块填充轨道；遵循 `prefers-reduced-motion`
 - 前端快捷键：`Ctrl+1`–`5` 切页、`Ctrl+,` 设置、`F5` 刷新、`Esc` 退出搜索/关闭对话框

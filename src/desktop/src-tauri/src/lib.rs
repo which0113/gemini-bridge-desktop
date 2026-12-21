@@ -21,14 +21,26 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 const HOTKEY_STRING: &str = "Alt+Shift+G";
+const HOTKEY_FALLBACK: &str = "Alt+Shift+F9";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn hotkey_string() -> String {
+fn env_hotkey() -> Option<String> {
     std::env::var("GB_HOTKEY")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| HOTKEY_STRING.to_string())
+}
+
+fn effective_hotkey(cfg: &AppConfig) -> String {
+    if let Some(env_key) = env_hotkey() {
+        return env_key;
+    }
+    let configured = cfg.hotkey.trim();
+    if configured.is_empty() {
+        HOTKEY_STRING.to_string()
+    } else {
+        configured.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -45,6 +57,7 @@ struct AppConfig {
     auto_check_updates: bool,
     sound_volume: i32,
     hotkey_enabled: bool,
+    hotkey: String,
     paste_directly_into_gemini: bool,
     auto_approve_all: bool,
     context_limit_tokens: i64,
@@ -62,6 +75,7 @@ impl Default for AppConfig {
             auto_check_updates: true,
             sound_volume: 80,
             hotkey_enabled: true,
+            hotkey: HOTKEY_STRING.into(),
             paste_directly_into_gemini: true,
             auto_approve_all: false,
             context_limit_tokens: 256000,
@@ -85,6 +99,12 @@ impl AppConfig {
             _ => "auto".into(),
         };
         self.sound_volume = self.sound_volume.clamp(0, 100);
+        let hk = self.hotkey.trim().to_string();
+        self.hotkey = if hk.is_empty() || hk.chars().count() > 64 || hk.chars().any(|c| c.is_control()) {
+            HOTKEY_STRING.into()
+        } else {
+            hk
+        };
         if !matches!(self.context_limit_tokens, 128000 | 256000 | 1000000) {
             self.context_limit_tokens = 256000;
         }
@@ -194,10 +214,11 @@ struct RuntimeState {
 
 impl RuntimeState {
     fn new(cfg: AppConfig) -> Self {
+        let initial_hotkey = effective_hotkey(&cfg);
         Self {
             config: Mutex::new(cfg),
             bridge: Mutex::new(None),
-            hotkey: Mutex::new(hotkey_string()),
+            hotkey: Mutex::new(initial_hotkey),
             hotkey_registered: AtomicBool::new(false),
             hotkey_fallback: AtomicBool::new(false),
             tray_hint_shown: AtomicBool::new(false),
@@ -739,6 +760,11 @@ fn restore_window_geometry(app: &AppHandle) {
         let _ = win.center();
         return;
     };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let min_w = (760.0 * scale).round() as u32;
+    let min_h = (540.0 * scale).round() as u32;
+    let w = w.max(min_w);
+    let h = h.max(min_h);
     let mut max_w = 3840i64;
     let mut max_h = 2160i64;
     if let Ok(Some(monitor)) = win.primary_monitor() {
@@ -761,7 +787,7 @@ fn register_hotkey_with_fallback(app: &AppHandle, state: &RuntimeState) -> bool 
         .hotkey
         .lock()
         .map(|g| g.clone())
-        .unwrap_or_else(|_| hotkey_string());
+        .unwrap_or_else(|_| HOTKEY_STRING.to_string());
     let attempt = |key: &str| -> bool {
         match gs.register(key) {
             Ok(_) => true,
@@ -773,7 +799,7 @@ fn register_hotkey_with_fallback(app: &AppHandle, state: &RuntimeState) -> bool 
         return true;
     }
     if primary == HOTKEY_STRING {
-        let fallback = "Alt+Shift+F9";
+        let fallback = HOTKEY_FALLBACK;
         if attempt(fallback) {
             if let Ok(mut g) = state.hotkey.lock() {
                 *g = fallback.to_string();
@@ -798,12 +824,41 @@ fn get_config(state: State<RuntimeState>) -> AppConfig {
 
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<RuntimeState>, config: AppConfig) -> Result<AppConfig, String> {
+    let prev_theme = state.cfg().theme;
     let clean = persist_config(&config)?;
-    apply_window_theme(&app, &clean);
+    // 仅在主题真正变化时同步原生标题栏，避免每次保存设置都触发 WebView2 主题刷新与重绘
+    if prev_theme != clean.theme {
+        apply_window_theme(&app, &clean);
+    }
     if let Ok(mut guard) = state.config.lock() {
         *guard = clean.clone();
     }
     Ok(clean)
+}
+
+#[cfg(windows)]
+fn set_caption_colors(hwnd: isize, dark: bool) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, pv: *const core::ffi::c_void, size: u32) -> i32;
+    }
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+    // COLORREF = 0x00BBGGRR，与侧栏（tab 区）颜色保持一致
+    let (caption, text, border): (u32, u32, u32) = if dark {
+        (0x0017_1515, 0x00F7_F5F5, 0x0017_1515) // sidebar #151517, text #f5f5f7
+    } else {
+        (0x00EE_E9E9, 0x001E_1C1C, 0x00EE_E9E9) // sidebar #e9e9ee, text #1c1c1e
+    };
+    let use_dark: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &use_dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const u32 as *const core::ffi::c_void, std::mem::size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const core::ffi::c_void, std::mem::size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const u32 as *const core::ffi::c_void, std::mem::size_of::<u32>() as u32);
+    }
 }
 
 fn apply_window_theme(app: &AppHandle, cfg: &AppConfig) {
@@ -814,6 +869,17 @@ fn apply_window_theme(app: &AppHandle, cfg: &AppConfig) {
     };
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_theme(theme);
+        #[cfg(windows)]
+        {
+            let dark = match theme {
+                Some(tauri::Theme::Dark) => true,
+                Some(tauri::Theme::Light) => false,
+                _ => matches!(win.theme(), Ok(tauri::Theme::Dark)),
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                set_caption_colors(hwnd.0 as isize, dark);
+            }
+        }
     }
 }
 
@@ -904,7 +970,7 @@ async fn pick_folder(app: AppHandle, default_path: Option<String>) -> Result<Opt
 
 #[tauri::command]
 fn get_system_status(state: State<RuntimeState>) -> Value {
-    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| hotkey_string());
+    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
     json!({
         "version": APP_VERSION,
         "hotkeyRegistered": state.hotkey_registered.load(Ordering::SeqCst),
@@ -918,8 +984,9 @@ fn get_system_status(state: State<RuntimeState>) -> Value {
 fn set_hotkey_enabled(app: AppHandle, state: State<RuntimeState>, enabled: bool) -> Value {
     let gs = app.global_shortcut();
     let ok = if enabled {
+        let configured = effective_hotkey(&state.cfg());
         if let Ok(mut g) = state.hotkey.lock() {
-            *g = hotkey_string();
+            *g = configured;
         }
         state.hotkey_fallback.store(false, Ordering::SeqCst);
         register_hotkey_with_fallback(&app, &state)
@@ -927,16 +994,63 @@ fn set_hotkey_enabled(app: AppHandle, state: State<RuntimeState>, enabled: bool)
         if let Ok(g) = state.hotkey.lock() {
             let _ = gs.unregister(g.as_str());
         }
-        let _ = gs.unregister("Alt+Shift+F9");
+        let _ = gs.unregister(HOTKEY_FALLBACK);
         state.hotkey_registered.store(false, Ordering::SeqCst);
         false
     };
-    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| hotkey_string());
+    let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
     json!({
         "hotkeyRegistered": ok,
         "hotkey": hk,
         "hotkeyFallback": state.hotkey_fallback.load(Ordering::SeqCst)
     })
+}
+
+#[tauri::command]
+fn set_hotkey(app: AppHandle, state: State<RuntimeState>, hotkey: String) -> Result<Value, String> {
+    let key = hotkey.trim().to_string();
+    if key.is_empty() {
+        return Err("请填写热键组合，例如 Alt+Shift+G。".into());
+    }
+    if key.chars().count() > 64 || key.chars().any(|c| c.is_control()) {
+        return Err("热键格式无效。".into());
+    }
+    if env_hotkey().is_some() {
+        return Err("当前已通过环境变量 GB_HOTKEY 固定热键，请先移除该环境变量。".into());
+    }
+    let cfg = state.cfg();
+    let enabled = cfg.hotkey_enabled;
+    if enabled {
+        let gs = app.global_shortcut();
+        let old = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
+        let _ = gs.unregister(old.as_str());
+        let _ = gs.unregister(HOTKEY_FALLBACK);
+        state.hotkey_registered.store(false, Ordering::SeqCst);
+        if gs.register(key.as_str()).is_err() {
+            // 恢复原热键
+            let restored = register_hotkey_with_fallback(&app, &state);
+            state.hotkey_registered.store(restored, Ordering::SeqCst);
+            return Err(format!("热键 {key} 无法使用，可能格式无效或已被其他程序占用。"));
+        }
+        state.hotkey_registered.store(true, Ordering::SeqCst);
+        state.hotkey_fallback.store(false, Ordering::SeqCst);
+    }
+    if let Ok(mut g) = state.hotkey.lock() {
+        *g = key.clone();
+    }
+    state.hotkey_fallback.store(false, Ordering::SeqCst);
+    {
+        let mut cfg_guard = state.config.lock().map_err(|_| "配置状态锁异常".to_string())?;
+        cfg_guard.hotkey = key.clone();
+        let updated = cfg_guard.clone();
+        drop(cfg_guard);
+        persist_config(&updated)?;
+    }
+    Ok(json!({
+        "hotkeyRegistered": state.hotkey_registered.load(Ordering::SeqCst),
+        "hotkey": key,
+        "hotkeyFallback": false
+    }))
 }
 
 #[tauri::command]
@@ -996,6 +1110,7 @@ pub fn run() {
             pick_folder,
             get_system_status,
             set_hotkey_enabled,
+            set_hotkey,
             notify_if_hidden,
             notify_now,
             quit_app
@@ -1041,21 +1156,13 @@ pub fn run() {
                 let st = handle.state::<RuntimeState>();
                 register_hotkey_with_fallback(&handle, &st);
             }
-            let active_hotkey = handle
-                .state::<RuntimeState>()
-                .hotkey
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| hotkey_string());
-
-            // 系统托盘
-            let show_item = MenuItem::with_id(app, "show", "显示 Gemini Bridge", true, None::<&str>)?;
-            let paste_item = MenuItem::with_id(app, "paste", format!("贴 @ 到 Gemini ({active_hotkey})"), true, None::<&str>)?;
-            let memory_item = MenuItem::with_id(app, "memory", "打开记忆管理", true, None::<&str>)?;
-            let settings_item = MenuItem::with_id(app, "settings", "打开设置", true, None::<&str>)?;
+            // 系统托盘：显示主页面 / 记忆管理 / 设置 / 退出
+            let show_item = MenuItem::with_id(app, "show", "显示主页面", true, None::<&str>)?;
+            let memory_item = MenuItem::with_id(app, "memory", "记忆管理", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出 Gemini Bridge", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &paste_item, &memory_item, &settings_item, &sep, &quit_item])?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &memory_item, &settings_item, &sep, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .tooltip(format!("Gemini Bridge v{APP_VERSION}"))
@@ -1063,10 +1170,6 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main(app),
-                    "paste" => {
-                        let handle = app.clone();
-                        std::thread::spawn(move || trigger_paste_mention(&handle));
-                    }
                     "memory" => show_main_page(app, "memory"),
                     "settings" => show_main_page(app, "settings"),
                     "quit" => app.exit(0),

@@ -48,6 +48,13 @@ const POLICY_LABELS = [
   ['plugin:web', '内置浏览器与 Web 预览'],
 ];
 const DECISION_CHOICES = [['allow', '允许'], ['ask', '询问'], ['deny', '禁止']];
+const SETTING_LABELS = {
+  pasteDirectlyIntoGemini: '直接粘贴进 Gemini',
+  soundEnabled: '待审批提示音',
+  taskDoneSound: '任务完成提示音',
+  autoCheckUpdates: '自动检查更新',
+  hotkeyEnabled: '全局热键',
+};
 const KIND_META = {
   pin: ['置顶', 'ok'],
   pitfall: ['避坑', 'warn'],
@@ -57,7 +64,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.4.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.4.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -78,6 +85,7 @@ const state = {
   polling: false,
   pollTimer: null,
   manualRefresh: false,
+  manualRefreshKind: 'refresh',
   toastTimer: null,
   modalMode: '',
   modalResolve: null,
@@ -155,7 +163,7 @@ function snippet(s, n) {
 
 /* ---------------- 分段控件滑块 / 自定义弹出选择器 ---------------- */
 
-function positionSegThumb(seg) {
+function positionSegThumb(seg, instant = false) {
   if (!seg) return;
   let thumb = seg.querySelector(':scope > .seg-thumb');
   if (!thumb) {
@@ -166,9 +174,19 @@ function positionSegThumb(seg) {
   }
   const btn = seg.querySelector('button.selected');
   if (!btn) { thumb.classList.remove('ready'); return; }
-  thumb.style.width = btn.offsetWidth + 'px';
-  thumb.style.transform = `translateX(${btn.offsetLeft}px)`;
-  thumb.classList.add('ready');
+  const place = () => {
+    thumb.style.width = btn.offsetWidth + 'px';
+    thumb.style.transform = `translateX(${btn.offsetLeft}px)`;
+    thumb.classList.add('ready');
+  };
+  if (instant) {
+    thumb.style.transition = 'none';
+    place();
+    void thumb.offsetWidth;
+    thumb.style.transition = '';
+  } else {
+    place();
+  }
 }
 
 function initSegs(root = document) {
@@ -179,8 +197,44 @@ function initSegs(root = document) {
       thumb.setAttribute('aria-hidden', 'true');
       seg.prepend(thumb);
     }
-    positionSegThumb(seg);
+    // 首次定位不播放滑动动画（只在实际点击切换时滑动）
+    positionSegThumb(seg, true);
   });
+}
+
+function normalizeHotkey(value) {
+  const parts = String(value || '').split('+').map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return '';
+  return parts.map((p) => {
+    const l = p.toLowerCase();
+    if (l === 'ctrl' || l === 'control') return 'Ctrl';
+    if (l === 'alt' || l === 'option') return 'Alt';
+    if (l === 'shift') return 'Shift';
+    if (l === 'super' || l === 'win' || l === 'meta' || l === 'cmd' || l === 'command') return 'Super';
+    if (['space', 'tab', 'enter', 'escape', 'backspace', 'delete', 'insert', 'home', 'end', 'pageup', 'pagedown', 'up', 'down', 'left', 'right'].includes(l)) {
+      return l.charAt(0).toUpperCase() + l.slice(1);
+    }
+    if (/^f([1-9]|1[0-2])$/i.test(l)) return l.toUpperCase();
+    if (p.length === 1) return p.toUpperCase();
+    return p;
+  }).join('+');
+}
+
+function hotkeyStatusInfo() {
+  const c = state.cfg || {};
+  const hkName = displayHotkey(state.system.hotkey);
+  if (!c.hotkeyEnabled) return { text: '全局热键已关闭。', danger: false };
+  if (state.system.hotkeyRegistered === false) return { text: '全局热键注册失败，可能格式无效或已被其他程序占用。', danger: true };
+  if (state.system.hotkeyFallback) return { text: `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`, danger: false };
+  return { text: `当前全局热键：${hkName}。`, danger: false };
+}
+
+function updateHotkeyDescUi() {
+  const desc = document.getElementById('hotkeyDesc');
+  if (!desc) return;
+  const info = hotkeyStatusInfo();
+  desc.textContent = info.text;
+  desc.className = info.danger ? 'danger' : '';
 }
 
 let pickerState = null;
@@ -306,6 +360,12 @@ function toast(text, tone = 'ok', duration = 2800) {
   // 出错信息稍作停留；时间到后自动淡出，也可点击提示立即关闭
   const ms = tone === 'danger' ? Math.max(duration, 4500) : duration;
   state.toastTimer = setTimeout(hideToast, ms);
+}
+function popButton(el) {
+  if (!el) return;
+  el.classList.remove('pop');
+  void el.offsetWidth;
+  el.classList.add('pop');
 }
 function hideToast() {
   const el = document.getElementById('toast');
@@ -614,14 +674,24 @@ async function refreshAndRender(force) {
 async function pollTick() {
   if (state.polling) return;
   state.polling = true;
+  const wasManual = state.manualRefresh;
+  const manualKind = state.manualRefreshKind || 'refresh';
+  state.manualRefresh = false;
   try {
     await fetchBackend();
-    state.lastPollHHMM = hhmm();
-    state.manualRefresh = false;
     state.lastPollHHMM = hhmm();
     state.booted = true;
     renderNav();
     renderPage(false);
+    if (wasManual) {
+      const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
+      const detail = state.lastError || '本机服务未就绪';
+      if (manualKind === 'reconnect') {
+        toast(ready ? '已重新连接到本机服务' : ('重新连接失败：' + detail), ready ? 'ok' : 'danger', ready ? 2200 : 4200);
+      } else {
+        toast(ready ? '已刷新' : ('刷新失败：' + detail), ready ? 'ok' : 'danger', ready ? 1500 : 3800);
+      }
+    }
   } finally {
     state.polling = false;
     const interval = state.cfg.autoApproveAll ? 600 : (state.approvals.length ? 1000 : 1800);
@@ -630,15 +700,15 @@ async function pollTick() {
   }
 }
 
-async function manualRefresh() {
+async function manualRefresh(kind = 'refresh') {
   state.manualRefresh = true;
-  if (state.polling) return;
+  state.manualRefreshKind = kind;
   clearTimeout(state.pollTimer);
-  if (state.manualRefresh && !state.booted) {
-    await pollTick();
-    return;
+  if (state.polling) {
+    for (let i = 0; i < 80 && state.polling; i++) await new Promise((r) => setTimeout(r, 40));
   }
-  state.pollTimer = setTimeout(pollTick, 0);
+  clearTimeout(state.pollTimer);
+  await pollTick();
 }
 
 /* ---------------- 导航与页面渲染 ---------------- */
@@ -803,7 +873,7 @@ function overviewHTML() {
     const hk = state.cfg.hotkeyEnabled ? `全局热键 ${displayHotkey(state.system.hotkey)}` : '热键已关闭';
     footer = `当前项目 ${projName} · ${hk}`;
   }
-  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
+  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
   let approvalsPreview = '';
   if (state.approvals.length) {
     approvalsPreview = `<div class="section-title">需要确认<span class="hint">${state.approvals.length > 1 ? `共 ${state.approvals.length} 项` : ''}</span></div>` +
@@ -1182,11 +1252,8 @@ function settingsHTML() {
   const c = state.cfg;
   const header = pageHeader('设置');
   const hkName = displayHotkey(state.system.hotkey);
-  let hotkeyStatus = `当前全局热键：${hkName}。`;
-  if (!c.hotkeyEnabled) hotkeyStatus = '全局热键已关闭。';
-  else if (state.system.hotkeyRegistered === false) hotkeyStatus = '全局热键注册失败，可能被其他程序占用。';
-  else if (state.system.hotkeyFallback) hotkeyStatus = `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`;
-  const hotkeyCls = c.hotkeyEnabled && state.system.hotkeyRegistered === false ? ' danger' : '';
+  const hkInfo = hotkeyStatusInfo();
+  const hotkeyCls = hkInfo.danger ? ' danger' : '';
   const themeOpts = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
     `<button type="button" role="radio" aria-checked="${c.theme === v}" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
   const toggleRow = (title, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div></div>
@@ -1207,12 +1274,17 @@ function settingsHTML() {
       </div>
       <div class="row">
         <div class="row-left"><div class="row-title">全局热键</div></div>
-        <div class="row-control"><button type="button" class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button></div>
+        <div class="row-control">
+          <input class="input hotkey-input" id="hotkeyInput" aria-label="全局热键组合" placeholder="Alt+Shift+G" value="${esc(state.system.hotkey || 'Alt+Shift+G')}" ${c.hotkeyEnabled ? '' : 'disabled'}>
+          <button type="button" class="btn secondary sm" id="saveHotkey" data-action="save-hotkey" disabled>保存</button>
+          <button type="button" class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button>
+        </div>
       </div>
     </div>
     <div class="group-footer">
       <div>连接器名称需与 Gemini 内的连接器一致。</div>
-      <div id="hotkeyDesc" class="${hotkeyCls}">${esc(hotkeyStatus)}</div>
+      <div id="hotkeyDesc" class="${hotkeyCls.trim()}">${esc(hkInfo.text)}</div>
+      <div>热键格式示例：Alt+Shift+G、Ctrl+Alt+H；自定义热键被占用时会保留原热键。</div>
     </div>
     <div class="section-title">通用</div>
     <div class="card tight">
@@ -1237,12 +1309,13 @@ function settingsHTML() {
       <div class="update-row">
         <div><div class="card-title">版本与更新</div><div class="update-line ${updCls}">${esc(updTxt)}</div></div>
         <div class="row-control">
-          ${hasUpd ? '<button type="button" class="btn primary sm" data-action="open-release">下载新版本</button>' : ''}
+          ${hasUpd ? '<button type="button" class="btn primary sm" data-action="open-release">打开下载页</button>' : ''}
           <button type="button" class="btn secondary sm" data-action="check-update" ${state.updateChecking ? 'disabled' : ''}>${state.updateChecking ? '检查中…' : '检查更新'}</button>
-          <button type="button" class="btn ghost sm" data-action="open-release">发布页</button>
+          ${hasUpd ? '' : '<button type="button" class="btn ghost sm" data-action="open-release">发布页</button>'}
         </div>
       </div>
     </div>
+    <div class="group-footer">检查更新通过 GitHub Releases 获取版本；发现新版本时会打开下载页，由你手动下载安装。</div>
     <div class="card">
       <div class="settings-actions">
         <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version} · 关闭窗口后会最小化到托盘继续运行。</div></div>
@@ -1318,6 +1391,8 @@ async function setPolicyField(el) {
         if (b.dataset.project === pid) b.dataset.revision = String(entry.revision);
       });
     }
+    const labelEl = el.closest('.policy-row') && el.closest('.policy-row').querySelector('.policy-label');
+    toast(`${labelEl ? labelEl.textContent.trim() : '权限'}已设为「${el.textContent.trim()}」`, 'ok', 1600);
     syncPageSig();
   } catch (e) {
     entry.policy = prevPolicy;
@@ -1332,6 +1407,7 @@ async function setAutoApprove(enabled, el) {
     el.classList.toggle('on', Boolean(enabled));
     el.setAttribute('aria-checked', String(Boolean(enabled)));
   }
+  syncPageSig();
   await saveConfig({ autoApproveAll: Boolean(enabled) });
   if (enabled) {
     try {
@@ -1362,6 +1438,7 @@ async function toggleSetting(key, el) {
   el.classList.toggle('on', next);
   el.setAttribute('aria-checked', String(next));
   state.cfg = Object.assign({}, state.cfg, { [key]: next });
+  syncPageSig();
   await saveConfig({ [key]: next });
   if (key === 'hotkeyEnabled') {
     try {
@@ -1372,21 +1449,59 @@ async function toggleSetting(key, el) {
     } catch (_) {
       state.system.hotkeyRegistered = false;
     }
-    const desc = document.getElementById('hotkeyDesc');
-    if (desc) {
-      const failed = next && state.system.hotkeyRegistered === false;
-      const hkName = displayHotkey(state.system.hotkey);
-      let descText;
-      if (!next) descText = '全局热键已关闭。';
-      else if (failed) descText = '全局热键注册失败，可能被其他程序占用。';
-      else if (state.system.hotkeyFallback) descText = `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`;
-      else descText = `当前全局热键：${hkName}。`;
-      desc.textContent = descText;
-      desc.className = failed ? 'danger' : '';
+    updateHotkeyDescUi();
+    const hkInput = document.getElementById('hotkeyInput');
+    if (hkInput) {
+      hkInput.disabled = !next;
+      if (state.system.hotkey) hkInput.value = state.system.hotkey;
     }
-    toast(next ? (state.system.hotkeyRegistered ? '全局热键已开启' : '热键注册失败：可能被其他程序占用') : '全局热键已关闭', next && !state.system.hotkeyRegistered ? 'warn' : 'ok');
+    const saveHk = document.getElementById('saveHotkey');
+    if (saveHk) saveHk.disabled = true;
+    const enabledOk = next && state.system.hotkeyRegistered;
+    toast(!next ? '全局热键已关闭' : (enabledOk ? `全局热键已开启：${displayHotkey(state.system.hotkey)}` : '全局热键注册失败：可能已被其他程序占用'), enabledOk || !next ? 'ok' : 'warn', 2000);
+  } else {
+    toast(`${SETTING_LABELS[key] || '设置'}已${next ? '开启' : '关闭'}`, 'ok', 1500);
   }
   syncPageSig();
+}
+
+
+async function saveHotkeyAction(el) {
+  const input = document.getElementById('hotkeyInput');
+  const raw = input ? input.value : '';
+  const hk = normalizeHotkey(raw);
+  if (input) input.value = hk;
+  if (!hk) {
+    toast('请填写热键组合，例如 Alt+Shift+G。', 'warn', 2600);
+    if (input) input.focus();
+    return;
+  }
+  if (hk === state.system.hotkey) {
+    const sb = document.getElementById('saveHotkey');
+    if (sb) sb.disabled = true;
+    return;
+  }
+  const btn = el && el.tagName === 'BUTTON' ? el : document.getElementById('saveHotkey');
+  const oldText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '应用中…'; }
+  try {
+    const res = await invoke('set_hotkey', { hotkey: hk });
+    state.system.hotkey = (res && res.hotkey) || hk;
+    state.system.hotkeyRegistered = Boolean(res && res.hotkeyRegistered);
+    state.system.hotkeyFallback = Boolean(res && res.hotkeyFallback);
+    state.cfg = Object.assign({}, state.cfg, { hotkey: state.system.hotkey });
+    if (input) input.value = state.system.hotkey;
+    updateHotkeyDescUi();
+    toast(`全局热键已更新为 ${displayHotkey(state.system.hotkey)}`, 'ok', 2200);
+    syncPageSig();
+  } catch (e) {
+    toast('设置热键失败：' + friendlyError(e), 'danger', 3600);
+    if (input) input.value = state.system.hotkey || 'Alt+Shift+G';
+  } finally {
+    if (btn && btn.isConnected) btn.textContent = oldText;
+    const sb = document.getElementById('saveHotkey');
+    if (sb && input) sb.disabled = normalizeHotkey(input.value) === state.system.hotkey;
+  }
 }
 
 async function checkUpdate(force = false) {
@@ -1420,9 +1535,15 @@ async function checkUpdate(force = false) {
 
 async function handleAction(action, el) {
   switch (action) {
-    case 'manual-refresh':
-      await manualRefresh();
+    case 'manual-refresh': {
+      const kind = el && el.dataset.kind === 'reconnect' ? 'reconnect' : 'refresh';
+      const isBtn = el && el.tagName === 'BUTTON';
+      const oldText = isBtn ? el.textContent : '';
+      if (isBtn) { el.disabled = true; el.textContent = kind === 'reconnect' ? '连接中…' : '刷新中…'; }
+      await manualRefresh(kind);
+      if (isBtn && el.isConnected) { el.disabled = false; el.textContent = oldText; }
       break;
+    }
     case 'paste-mention':
       await pasteAction(mentionPrefix(state.cfg.connectorName), '@' + state.cfg.connectorName.replace(/^@+/, ''));
       break;
@@ -1460,7 +1581,8 @@ async function handleAction(action, el) {
     }
     case 'set-theme': {
       const theme = el.dataset.theme;
-      await saveConfig({ theme });
+      const themeLabel = el.textContent.trim();
+      state.cfg = Object.assign({}, state.cfg, { theme });
       applyTheme();
       const seg = document.getElementById('themeSeg');
       if (seg) {
@@ -1473,12 +1595,20 @@ async function handleAction(action, el) {
         positionSegThumb(seg);
       }
       syncPageSig();
+      await saveConfig({ theme });
+      toast(`外观已切换为「${themeLabel}」`, 'ok', 1500);
+      syncPageSig();
       break;
     }
+    case 'save-hotkey':
+      await saveHotkeyAction(el);
+      break;
     case 'test-approval-sound':
+      popButton(el);
       playChime('normal', state.cfg.soundVolume);
       break;
     case 'test-done-sound':
+      popButton(el);
       playChime('done', state.cfg.soundVolume);
       break;
     case 'check-update':
@@ -1644,6 +1774,9 @@ function bindEvents() {
         const name = t.value.trim() || 'Gemini Bridge';
         sb.disabled = name === state.cfg.connectorName;
       }
+    } else if (t.id === 'hotkeyInput') {
+      const sb = document.getElementById('saveHotkey');
+      if (sb) sb.disabled = !state.cfg.hotkeyEnabled || normalizeHotkey(t.value) === state.system.hotkey;
     } else if (t.id === 'volumeSlider') {
       const v = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
       t.style.setProperty('--val', v + '%');
@@ -1658,6 +1791,7 @@ function bindEvents() {
       state.cfg.soundVolume = v;
       await saveConfig({ soundVolume: v });
       syncPageSig();
+      toast(`提示音量已调整为 ${v}%`, 'ok', 1400);
     }
   });
   pageEl.addEventListener('keydown', (e) => {
@@ -1670,6 +1804,9 @@ function bindEvents() {
     if (e.target && e.target.id === 'connectorName' && e.key === 'Enter') {
       e.preventDefault();
       handleAction('save-connector', e.target);
+    } else if (e.target && e.target.id === 'hotkeyInput' && e.key === 'Enter') {
+      e.preventDefault();
+      handleAction('save-hotkey', e.target);
     } else if (e.target && e.target.id === 'memSearch' && e.key === 'Escape') {
       e.target.value = '';
       state.memory.search = '';
@@ -1724,7 +1861,7 @@ function bindEvents() {
     if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
     state.resizeRaf = requestAnimationFrame(() => {
       state.resizeRaf = 0;
-      document.querySelectorAll('.seg').forEach(positionSegThumb);
+      document.querySelectorAll('.seg').forEach((seg) => positionSegThumb(seg, true));
     });
   });
   listen('navigate', (event) => {
@@ -1742,8 +1879,9 @@ async function init() {
   } catch (e) {
     state.cfg = {
       connectorName: 'Gemini Bridge', theme: 'auto', soundEnabled: true, taskDoneSound: true,
-      autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: true, pasteDirectlyIntoGemini: true,
-      autoApproveAll: false, contextLimitTokens: 256000, bridgeStateDir: '', windowGeometry: '',
+      autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: true, hotkey: 'Alt+Shift+G',
+      pasteDirectlyIntoGemini: true, autoApproveAll: false, contextLimitTokens: 256000,
+      bridgeStateDir: '', windowGeometry: '',
     };
   }
   applyTheme();
