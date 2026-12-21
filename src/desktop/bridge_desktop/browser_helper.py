@@ -306,7 +306,7 @@ def _ensure_welcome_page(profile_dir: Path) -> Path:
       <a class="site" href="https://www.bing.com"><div class="site-name">必应搜索</div><div class="site-url">bing.com</div></a>
     </div>
     <div class="tip">
-      小提示：如需清除这里保存的全部登录状态，回到桌面灵动岛点击「⚙ 设置 → 清理登录态」即可一键清空，绝不影响日常浏览器。
+      小提示：如需清除这里保存的全部登录状态，回到 Gemini Bridge 桌面程序「设置 → 清理登录态」即可一键清空，绝不影响日常浏览器。
     </div>
   </div>
 </body>

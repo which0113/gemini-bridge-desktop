@@ -9,27 +9,18 @@ from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "connectorName": "Gemini Bridge",
-    "dockPosition": "bottom",  # "bottom" | "top" | "floating"
-    "autoHideWhenUnfocused": True,
-    "alwaysOnTop": True,
     "theme": "auto",  # "auto" | "light" | "dark"
     "soundEnabled": True,
     "taskDoneSound": True,
     "autoCheckUpdates": True,
     "soundVolume": 80,
     "hotkeyEnabled": True,
-    "hotkeyLabel": "Alt+Shift+G",
     "pasteDirectlyIntoGemini": True,
     "autoApproveAll": False,
     "contextLimitTokens": 256000,
-    "offsetX": 0,
-    "offsetY": 10,
-    "floatingX": None,
-    "floatingY": None,
     "bridgeStateDir": "",
 }
 
-VALID_DOCK_POSITIONS = ("bottom", "top", "floating")
 VALID_THEMES = ("auto", "light", "dark")
 
 
@@ -59,7 +50,7 @@ def bridge_state_dir(custom_dir: str = "") -> Path:
 
 
 def sanitize_config(raw: Any) -> dict[str, Any]:
-    """清洗并补全配置项，防止损坏的 JSON 导致启动失败。"""
+    """清洗并补全配置项，防止损坏的 JSON 导致启动失败；旧版灵动岛字段自动忽略。"""
     cfg = dict(DEFAULT_CONFIG)
     if not isinstance(raw, dict):
         return cfg
@@ -68,17 +59,11 @@ def sanitize_config(raw: Any) -> dict[str, Any]:
     if name:
         cfg["connectorName"] = name[:64]
 
-    dock = str(raw.get("dockPosition") or "").strip().lower()
-    if dock in VALID_DOCK_POSITIONS:
-        cfg["dockPosition"] = dock
-
     theme = str(raw.get("theme") or "").strip().lower()
     if theme in VALID_THEMES:
         cfg["theme"] = theme
 
     for bool_key in (
-        "autoHideWhenUnfocused",
-        "alwaysOnTop",
         "soundEnabled",
         "taskDoneSound",
         "autoCheckUpdates",
@@ -101,20 +86,6 @@ def sanitize_config(raw: Any) -> dict[str, Any]:
             cfg["contextLimitTokens"] = lim
     except (TypeError, ValueError):
         pass
-
-    for int_key, lo, hi in (("offsetX", -1600, 1600), ("offsetY", -1200, 1200)):
-        try:
-            val = int(raw.get(int_key, cfg[int_key]))
-            cfg[int_key] = max(lo, min(hi, val))
-        except (TypeError, ValueError):
-            pass
-
-    for coord_key in ("floatingX", "floatingY"):
-        val = raw.get(coord_key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            cfg[coord_key] = int(val)
-        elif val is None:
-            cfg[coord_key] = None
 
     state_override = str(raw.get("bridgeStateDir") or "").strip()
     cfg["bridgeStateDir"] = state_override

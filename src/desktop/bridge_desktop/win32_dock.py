@@ -1,6 +1,6 @@
-"""Windows 原生窗口追踪、随动吸附、DWM 真圆角、剪贴板粘贴与系统托盘层。
+"""Windows 原生交互层：Gemini 窗口探测、剪贴板粘贴、系统托盘、全局热键与单实例。
 
-严格零侵入设计：仅通过标准 Win32 只读窗口 API 追踪官方 Gemini.exe 几何与焦点，
+严格零侵入设计：仅通过标准 Win32 API 与官方 Gemini.exe 交互，
 绝不注入、Hook 或修改官方桌面端任何文件与内存。
 """
 
@@ -21,37 +21,15 @@ if IS_WINDOWS:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     shell32 = ctypes.windll.shell32
-    dwmapi = ctypes.windll.dwmapi
-    gdi32 = ctypes.windll.gdi32
 else:  # pragma: no cover
-    user32 = kernel32 = shell32 = dwmapi = gdi32 = None
+    user32 = kernel32 = shell32 = None
 
 # Win32 常量
-GWL_EXSTYLE = -20
-WS_EX_TOOLWINDOW = 0x00000080
-WS_EX_TOPMOST = 0x00000008
-WS_EX_NOACTIVATE = 0x08000000
-WS_EX_APPWINDOW = 0x00040000
-
-HWND_TOPMOST = -1
-HWND_NOTOPMOST = -2
-SWP_NOSIZE = 0x0001
-SWP_NOMOVE = 0x0002
-SWP_NOZORDER = 0x0004
-SWP_NOACTIVATE = 0x0010
-SWP_SHOWWINDOW = 0x0040
-SWP_FRAMECHANGED = 0x0020
-
 SW_RESTORE = 9
+SW_SHOW = 5
 GA_ROOT = 2
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-DWMWA_EXTENDED_FRAME_BOUNDS = 9
-DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWA_BORDER_COLOR = 34
-DWMWCP_ROUND = 2
 
-SPI_GETWORKAREA = 48
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
@@ -64,12 +42,13 @@ WM_USER = 0x0400
 WM_TRAY = WM_USER + 42
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
-WM_COMMAND = 0x0111
 WM_DESTROY = 0x0002
 
 NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
+NIF_INFO = 0x00000010
+NIIF_INFO = 0x00000001
 NIM_ADD = 0x00000000
 NIM_MODIFY = 0x00000001
 NIM_DELETE = 0x00000002
@@ -82,10 +61,13 @@ MF_SEPARATOR = 0x0800
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 VK_CONTROL = 0x11
+VK_SHIFT = 0x10
+VK_MENU = 0x12
 VK_V = 0x56
+VK_ESCAPE = 0x1B
+VK_O = 0x4F
 
 if IS_WINDOWS:
-    # 关键 64 位句柄 / 指针类型声明，防止指针截断
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
@@ -123,27 +105,22 @@ if IS_WINDOWS:
     kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
     shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
-    gdi32.CreateRoundRectRgn.argtypes = [
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int
-    ]
-    gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
-    user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
-    user32.SetWindowRgn.restype = ctypes.c_int
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = wintypes.SHORT
-    user32.SetWindowPos.argtypes = [
-        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-        ctypes.c_int, ctypes.c_int, wintypes.UINT,
-    ]
-    user32.SetWindowPos.restype = wintypes.BOOL
-    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-    user32.GetCursorPos.restype = wintypes.BOOL
     user32.IsWindow.argtypes = [wintypes.HWND]
     user32.IsWindow.restype = wintypes.BOOL
     user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
     user32.GetAncestor.restype = wintypes.HWND
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
 
 
 @dataclass(frozen=True)
@@ -173,11 +150,10 @@ class GeminiWindowState:
 
 
 def enable_high_dpi() -> None:
-    """启用 Windows Per-Monitor DPI v2，确保高分屏下字体与圆角锐利清晰。"""
+    """启用 Windows Per-Monitor DPI v2，确保高分屏下字体与控件锐利清晰。"""
     if not IS_WINDOWS:
         return
     try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
         user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         return
     except Exception:
@@ -205,32 +181,10 @@ def detect_windows_dark_mode() -> bool:
         return False
 
 
-def get_work_area() -> Rect:
-    """返回主显示器去除任务栏后的可用工作区矩形。"""
-    if not IS_WINDOWS:
-        return Rect(0, 0, 1920, 1040)
-    r = wintypes.RECT()
-    if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(r), 0):
-        return Rect(r.left, r.top, r.right, r.bottom)
-    return Rect(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1) - 48)
-
-
 def _get_window_rect(hwnd: int) -> Rect | None:
     if not IS_WINDOWS or not hwnd:
         return None
     r = wintypes.RECT()
-    # 优先取去除 Windows 11 隐形阴影边框后的真实视觉外框
-    try:
-        hr = dwmapi.DwmGetWindowAttribute(
-            wintypes.HWND(hwnd),
-            wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
-            ctypes.byref(r),
-            ctypes.sizeof(r),
-        )
-        if hr == 0 and r.right > r.left and r.bottom > r.top:
-            return Rect(r.left, r.top, r.right, r.bottom)
-    except Exception:
-        pass
     if user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
         return Rect(r.left, r.top, r.right, r.bottom)
     return None
@@ -268,16 +222,6 @@ def _get_window_title(hwnd: int) -> str:
 _CACHED_GEMINI_HWND: int = 0
 
 
-def get_cursor_pos() -> tuple[int, int] | None:
-    """获取当前物理屏幕鼠标坐标（避免高刷新率鼠标事件队列积压）。"""
-    if not IS_WINDOWS:
-        return None
-    pt = wintypes.POINT()
-    if user32.GetCursorPos(ctypes.byref(pt)):
-        return int(pt.x), int(pt.y)
-    return None
-
-
 def resolve_toplevel_hwnd(hwnd: int) -> int:
     """将 Tk 的 winfo_id() 子句柄解析为真实的 Win32 顶层窗口句柄（GA_ROOT）。"""
     if not IS_WINDOWS or not hwnd:
@@ -289,27 +233,8 @@ def resolve_toplevel_hwnd(hwnd: int) -> int:
         return int(hwnd)
 
 
-def move_window_fast(hwnd: int, x: int, y: int) -> None:
-    """直接通过 Win32 SetWindowPos 原生移动顶层窗口（零 Tk 重排，144Hz 丝滑拖动）。"""
-    if not IS_WINDOWS or not hwnd:
-        return
-    top_hwnd = resolve_toplevel_hwnd(hwnd)
-    try:
-        user32.SetWindowPos(
-            wintypes.HWND(top_hwnd),
-            None,
-            int(x),
-            int(y),
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-    except Exception:
-        pass
-
-
 def find_gemini_desktop_window(own_hwnds: set[int] | None = None) -> GeminiWindowState:
-    """查找官方 Gemini Windows 桌面端（Gemini.exe）主窗口几何与状态（带 HWND 快速路径）。"""
+    """查找官方 Gemini Windows 桌面端（Gemini.exe）主窗口句柄。"""
     global _CACHED_GEMINI_HWND
     if not IS_WINDOWS:
         return GeminiWindowState(found=False)
@@ -318,7 +243,6 @@ def find_gemini_desktop_window(own_hwnds: set[int] | None = None) -> GeminiWindo
     own_pid = os.getpid()
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
 
-    # 快速路径：优先直接校验上次命中的 Gemini.exe 主窗口，避免高频 EnumWindows 枚举全机窗口
     if _CACHED_GEMINI_HWND and _CACHED_GEMINI_HWND not in skip:
         cached = wintypes.HWND(_CACHED_GEMINI_HWND)
         if user32.IsWindow(cached) and user32.IsWindowVisible(cached):
@@ -328,7 +252,6 @@ def find_gemini_desktop_window(own_hwnds: set[int] | None = None) -> GeminiWindo
                 minimized = bool(user32.IsIconic(cached))
                 rect = _get_window_rect(_CACHED_GEMINI_HWND)
                 is_fg = _CACHED_GEMINI_HWND == fg_hwnd
-                # 若当前前台是另一个未知窗口且可能为多开 Gemini 窗口，检查前台进程名
                 fg_is_other_gemini = False
                 if not is_fg and fg_hwnd and fg_hwnd not in skip:
                     fg_pid = wintypes.DWORD(0)
@@ -360,8 +283,7 @@ def find_gemini_desktop_window(own_hwnds: set[int] | None = None) -> GeminiWindo
         user32.GetWindowThreadProcessId(hwnd_val, ctypes.byref(pid))
         if int(pid.value) == own_pid:
             return True
-        exe_name = _get_process_basename(int(pid.value))
-        if exe_name != "gemini.exe":
+        if _get_process_basename(int(pid.value)) != "gemini.exe":
             return True
         minimized = bool(user32.IsIconic(hwnd_val))
         rect = _get_window_rect(hwnd_int)
@@ -391,130 +313,22 @@ def find_gemini_desktop_window(own_hwnds: set[int] | None = None) -> GeminiWindo
     )
 
 
-def get_foreground_hwnd() -> int:
+def activate_existing_window(title: str = "Gemini Bridge") -> bool:
+    """激活已经运行的同名窗口（用于重复启动时唤出已有实例）。"""
     if not IS_WINDOWS:
-        return 0
-    return int(user32.GetForegroundWindow() or 0)
-
-
-def compute_dock_geometry(
-    *,
-    gemini_rect: Rect | None,
-    work_area: Rect,
-    island_width: int,
-    island_height: int,
-    dock_position: str = "bottom",
-    offset_x: int = 0,
-    offset_y: int = 10,
-    floating_x: int | None = None,
-    floating_y: int | None = None,
-) -> tuple[int, int]:
-    """纯函数计算桌面灵动岛的目标屏幕坐标，并钳制在可见工作区内。"""
-    pad = 8
-    max_x = max(work_area.left + pad, work_area.right - island_width - pad)
-    max_y = max(work_area.top + pad, work_area.bottom - island_height - pad)
-
-    if dock_position == "floating" or gemini_rect is None or gemini_rect.width <= 0:
-        if floating_x is not None and floating_y is not None:
-            raw_x, raw_y = int(floating_x), int(floating_y)
-        else:
-            # 默认停靠右下角舒适区
-            raw_x = work_area.right - island_width - 24
-            raw_y = work_area.bottom - island_height - 24
-    elif dock_position == "top":
-        raw_x = gemini_rect.left + (gemini_rect.width - island_width) // 2 + offset_x
-        raw_y = gemini_rect.top + 42 + offset_y
-    else:  # "bottom" — 贴合在 Gemini 桌面端底部正中
-        raw_x = gemini_rect.left + (gemini_rect.width - island_width) // 2 + offset_x
-        raw_y = gemini_rect.bottom - island_height - offset_y
-
-    clamped_x = max(work_area.left + pad, min(max_x, raw_x))
-    clamped_y = max(work_area.top + pad, min(max_y, raw_y))
-    return int(clamped_x), int(clamped_y)
-
-
-def should_island_be_visible(
-    *,
-    gemini: GeminiWindowState,
-    dock_position: str,
-    auto_hide_when_unfocused: bool,
-    has_pending_approval: bool,
-    drawer_open: bool,
-    own_is_foreground: bool,
-    manually_hidden: bool,
-) -> bool:
-    """判定灵动岛此刻是否应该显示（有待审批时始终强制弹出，切走时自动隐藏不串窗）。"""
-    if has_pending_approval:
-        return True
-    if manually_hidden:
         return False
-    if own_is_foreground:
-        return True
-    if not auto_hide_when_unfocused:
-        if dock_position == "floating":
-            return True
-        return not (gemini.found and gemini.minimized)
-    # 开启自动隐藏时，仅在 Gemini 桌面端处于前台且未最小化时显示（防止脱离桌面端浮在别的软件上）
-    if not gemini.found or gemini.minimized:
-        return False
-    if gemini.is_foreground:
-        return True
-    return False
-
-
-def apply_floating_window_style(
-    hwnd: int,
-    *,
-    no_activate: bool = True,
-    always_on_top: bool = True,
-    dark_mode: bool = False,
-    border_rgb: tuple[int, int, int] | None = None,
-) -> None:
-    """应用 Windows 11 原生圆角、无任务栏图标、可选无焦点置顶样式。"""
-    if not IS_WINDOWS or not hwnd:
-        return
-    h = wintypes.HWND(resolve_toplevel_hwnd(hwnd))
     try:
-        ex = int(user32.GetWindowLongW(h, GWL_EXSTYLE))
-        ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
-        if no_activate:
-            ex |= WS_EX_NOACTIVATE
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return False
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
         else:
-            ex &= ~WS_EX_NOACTIVATE
-        user32.SetWindowLongW(h, GWL_EXSTYLE, ex)
-        z_order = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST
-        user32.SetWindowPos(
-            h,
-            wintypes.HWND(z_order),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        )
+            user32.ShowWindow(hwnd, SW_SHOW)
+        user32.SetForegroundWindow(hwnd)
+        return True
     except Exception:
-        pass
-
-    try:
-        pref = wintypes.DWORD(DWMWCP_ROUND)
-        dwmapi.DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref))
-    except Exception:
-        pass
-
-    try:
-        dm = wintypes.BOOL(1 if dark_mode else 0)
-        dwmapi.DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dm), ctypes.sizeof(dm))
-    except Exception:
-        pass
-
-    if border_rgb is not None:
-        try:
-            r, g, b = border_rgb
-            # COLORREF 为 0x00BBGGRR
-            colorref = wintypes.DWORD((b << 16) | (g << 8) | r)
-            dwmapi.DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, ctypes.byref(colorref), ctypes.sizeof(colorref))
-        except Exception:
-            pass
+        return False
 
 
 def set_clipboard_text(text: str) -> bool:
@@ -547,22 +361,6 @@ def set_clipboard_text(text: str) -> bool:
         return True
     finally:
         user32.CloseClipboard()
-
-
-def apply_round_region(hwnd: int, width: int, height: int, radius: int = 20) -> None:
-    """为无标题栏 overrideredirect 顶层窗口裁剪真圆角区域（兼容 Win10/Win11）。"""
-    if not IS_WINDOWS or not hwnd or width <= 0 or height <= 0:
-        return
-    top_hwnd = resolve_toplevel_hwnd(hwnd)
-    try:
-        r = max(2, min(radius, width // 2, height // 2))
-        hrgn = gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, r * 2, r * 2)
-        if hrgn:
-            # SetWindowRgn 成功后系统接管 hrgn 生命周期，不可 DeleteObject
-            if not user32.SetWindowRgn(wintypes.HWND(top_hwnd), hrgn, True):
-                gdi32.DeleteObject(hrgn)
-    except Exception:
-        pass
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -600,12 +398,6 @@ class _INPUT_UNION(ctypes.Union):
 
 class _INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
-
-
-VK_SHIFT = 0x10
-VK_MENU = 0x12
-VK_ESCAPE = 0x1B
-VK_O = 0x4F
 
 
 def _wait_modifiers_released(timeout_sec: float = 0.25) -> None:
@@ -671,10 +463,8 @@ def focus_and_paste_into_gemini(
             time.sleep(0.03)
         _wait_modifiers_released()
         if new_chat:
-            # 官方快捷键 Ctrl+Shift+O：新开对话
             _send_key_chord([VK_CONTROL, VK_SHIFT, VK_O])
             time.sleep(0.45)
-        # 官方快捷键 Shift+Esc：零点击直接聚焦 Gemini 输入框（Go to prompt box）
         _send_key_chord([VK_SHIFT, VK_ESCAPE])
         time.sleep(0.07)
         if _send_ctrl_v():
@@ -682,40 +472,6 @@ def focus_and_paste_into_gemini(
         return True, "已复制到剪贴板，请直接按 Ctrl+V"
     except Exception:
         return True, "已复制到剪贴板，请直接按 Ctrl+V"
-
-
-class SingleInstanceMutex:
-    """Windows 单实例命名互斥锁，避免重复打开多个悬浮条。"""
-
-    def __init__(self, name: str = "Local\\GeminiBridgeDesktopCompanionMutex") -> None:
-        self.name = name
-        self._handle = None
-
-    def acquire(self) -> bool:
-        if not IS_WINDOWS:
-            return True
-        handle = kernel32.CreateMutexW(None, False, self.name)
-        if not handle:
-            return True
-        last_err = kernel32.GetLastError()
-        # ERROR_ALREADY_EXISTS = 183
-        if last_err == 183:
-            kernel32.CloseHandle(handle)
-            return False
-        self._handle = handle
-        return True
-
-    def release(self) -> None:
-        if IS_WINDOWS and self._handle:
-            try:
-                kernel32.ReleaseMutex(self._handle)
-            except Exception:
-                pass
-            try:
-                kernel32.CloseHandle(self._handle)
-            except Exception:
-                pass
-            self._handle = None
 
 
 class GlobalHotkeyListener:
@@ -728,11 +484,13 @@ class GlobalHotkeyListener:
         self._thread: threading.Thread | None = None
         self._tid: int = 0
         self._stop = threading.Event()
+        self.registered: bool | None = None  # None=尚未检测，True=已注册，False=被占用/失败
 
     def start(self) -> None:
         if not IS_WINDOWS or self._thread is not None:
             return
         self._stop.clear()
+        self.registered = None
         self._thread = threading.Thread(target=self._run, name="bridge-desktop-hotkey", daemon=True)
         self._thread.start()
 
@@ -747,8 +505,8 @@ class GlobalHotkeyListener:
 
     def _run(self) -> None:
         self._tid = int(kernel32.GetCurrentThreadId())
-        # Alt + Shift + G (0x47)
         ok = user32.RegisterHotKey(None, self.HOTKEY_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x47)
+        self.registered = bool(ok)
         if not ok:
             return
         msg = wintypes.MSG()
@@ -803,7 +561,7 @@ class _WNDCLASSW(ctypes.Structure):
 
 
 class NativeTrayIcon:
-    """零依赖 Win32 原生系统托盘图标（左键切换显隐、右键快捷菜单）。"""
+    """零依赖 Win32 原生系统托盘图标（左键切换显隐、右键菜单、气泡通知）。"""
 
     CMD_TOGGLE = 1001
     CMD_PASTE_MENTION = 1002
@@ -829,6 +587,8 @@ class NativeTrayIcon:
         self._on_quit = on_quit
         self._thread: threading.Thread | None = None
         self._hwnd: int = 0
+        self._nid: _NOTIFYICONDATAW | None = None
+        self._nid_lock = threading.Lock()
         self._wndproc_ref = None
 
     def start(self) -> None:
@@ -845,17 +605,35 @@ class NativeTrayIcon:
                 pass
         self._thread = None
 
+    def notify(self, title: str, message: str) -> None:
+        """弹出系统托盘气泡通知（不抢焦点）。"""
+        if not IS_WINDOWS:
+            return
+        with self._nid_lock:
+            nid = self._nid
+            if nid is None:
+                return
+            nid.uFlags = nid.uFlags | NIF_INFO
+            nid.szInfo = str(message)[:255]
+            nid.szInfoTitle = str(title)[:63]
+            nid.uVersion = 5000
+            nid.dwInfoFlags = NIIF_INFO
+            try:
+                shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+            except Exception:
+                pass
+
     def _show_menu(self, hwnd: int) -> None:
         hmenu = user32.CreatePopupMenu()
         if not hmenu:
             return
         try:
-            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_TOGGLE, "显示 / 隐藏桌面灵动岛")
-            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_PASTE_MENTION, "一键贴入 @Gemini Bridge (Alt+Shift+G)")
-            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_OPEN_MEMORY, "打开本地记忆文件夹")
-            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_OPEN_SETTINGS, "打开桌面设置")
+            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_TOGGLE, "显示 Gemini Bridge")
+            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_PASTE_MENTION, "贴 @ 到 Gemini (Alt+Shift+G)")
+            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_OPEN_MEMORY, "打开记忆管理台")
+            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_OPEN_SETTINGS, "打开设置")
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_QUIT, "退出桌面灵动岛")
+            user32.AppendMenuW(hmenu, MF_STRING, self.CMD_QUIT, "退出 Gemini Bridge")
 
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -925,7 +703,6 @@ class NativeTrayIcon:
             return
         self._hwnd = int(hwnd)
 
-        # 使用系统应用图标（IDI_APPLICATION = 32512）
         hicon = user32.LoadIconW(None, ctypes.c_void_p(32512))
         nid = _NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
@@ -935,6 +712,8 @@ class NativeTrayIcon:
         nid.uCallbackMessage = WM_TRAY
         nid.hIcon = hicon
         nid.szTip = self._tooltip
+        with self._nid_lock:
+            self._nid = nid
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
         msg = wintypes.MSG()
@@ -943,6 +722,8 @@ class NativeTrayIcon:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
+            with self._nid_lock:
+                self._nid = None
             try:
                 shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
             except Exception:
@@ -952,3 +733,36 @@ class NativeTrayIcon:
             except Exception:
                 pass
             self._hwnd = 0
+
+
+class SingleInstanceMutex:
+    """Windows 单实例命名互斥锁，避免重复打开多个窗口实例。"""
+
+    def __init__(self, name: str = "Local\\GeminiBridgeDesktopCompanionMutex") -> None:
+        self.name = name
+        self._handle = None
+
+    def acquire(self) -> bool:
+        if not IS_WINDOWS:
+            return True
+        handle = kernel32.CreateMutexW(None, False, self.name)
+        if not handle:
+            return True
+        last_err = kernel32.GetLastError()
+        if last_err == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if IS_WINDOWS and self._handle:
+            try:
+                kernel32.ReleaseMutex(self._handle)
+            except Exception:
+                pass
+            try:
+                kernel32.CloseHandle(self._handle)
+            except Exception:
+                pass
+            self._handle = None

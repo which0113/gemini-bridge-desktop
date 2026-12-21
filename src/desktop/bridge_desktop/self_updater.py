@@ -36,7 +36,7 @@ ALLOWED_REDIRECT_PREFIXES = (
 
 CACHE_TTL_SECONDS = 6 * 3600
 MAX_UPDATE_ZIP_BYTES = 40 * 1024 * 1024
-UPDATABLE_TOP_FILES = ("启动桌面灵动岛.bat", "README.md", "LICENSE")
+UPDATABLE_TOP_FILES = ("README.md", "LICENSE")
 
 
 def _validate_download_url(url: str) -> None:
@@ -349,11 +349,11 @@ def apply_desktop_update(
     *,
     downloader=None,
 ) -> dict[str, Any]:
-    """安全下载并原地覆盖更新桌面灵动岛代码；任意阶段出错自动回滚，绝不触碰用户配置与记忆库。"""
+    """安全下载并原地覆盖更新桌面伴侣代码；任意阶段出错自动回滚，绝不触碰用户配置与记忆库。"""
     root = Path(install_root).resolve()
     pkg_dst = root / "bridge_desktop"
     if not (pkg_dst / "__init__.py").is_file():
-        raise ValueError(f"目标目录不是有效的桌面灵动岛目录：{root}")
+        raise ValueError(f"目标目录不是有效的桌面伴侣目录：{root}")
 
     if downloader is None:
         _validate_download_url(download_url)
@@ -422,8 +422,8 @@ def apply_desktop_update(
     }
 
 
-def relaunch_desktop_island(install_root: Path | str | None = None) -> bool:
-    """在独立进程中延迟 0.8s 重新拉起新版桌面灵动岛（等待当前实例释放单实例互斥锁）。"""
+def relaunch_desktop_app(install_root: Path | str | None = None) -> bool:
+    """在独立进程中延迟 0.8s 重新拉起新版桌面伴侣（等待当前实例释放单实例互斥锁）。"""
     root = Path(install_root).resolve() if install_root else get_install_root()
     exe = sys.executable
     if os.name == "nt":

@@ -1,9 +1,8 @@
-"""Gemini Bridge Desktop 单元测试套件（配置 / 提示词 / 提示音 / 窗口吸附状态机 / 双通道客户端）。"""
+"""Gemini Bridge Desktop 单元测试套件（配置 / 提示词 / 提示音 / 桌面窗口冒烟 / 双通道客户端）。"""
 
 from __future__ import annotations
 
 import json
-import struct
 import sys
 import tempfile
 import unittest
@@ -12,7 +11,8 @@ from pathlib import Path
 from bridge_desktop import __version__
 from bridge_desktop.bridge_client import BridgeClient, BridgeClientError
 from bridge_desktop.config import DEFAULT_CONFIG, load_config, sanitize_config, save_config
-from bridge_desktop.island_ui import (
+from bridge_desktop.desktop_app import (
+    DesktopApp,
     auto_approve_pending_items,
     compute_desktop_context_metrics,
     format_approval_risk,
@@ -37,12 +37,6 @@ from bridge_desktop.prompts import (
     mention_prefix,
 )
 from bridge_desktop.sound import build_chime_wav, normalize_volume
-from bridge_desktop.win32_dock import (
-    GeminiWindowState,
-    Rect,
-    compute_dock_geometry,
-    should_island_be_visible,
-)
 
 
 class TestConfig(unittest.TestCase):
@@ -54,20 +48,23 @@ class TestConfig(unittest.TestCase):
             saved = save_config(
                 {
                     "connectorName": "My Local MCP",
-                    "dockPosition": "top",
                     "theme": "dark",
                     "soundVolume": 150,  # 应被钳制到 100
-                    "offsetX": -9999,    # 应被钳制到 -600
+                    "pasteDirectlyIntoGemini": False,
+                    "soundEnabled": False,
+                    # 旧版灵动岛字段应被自动忽略
+                    "dockPosition": "top",
                     "autoHideWhenUnfocused": False,
                 },
                 root,
             )
             self.assertEqual(saved["connectorName"], "My Local MCP")
-            self.assertEqual(saved["dockPosition"], "top")
             self.assertEqual(saved["theme"], "dark")
             self.assertEqual(saved["soundVolume"], 100)
-            self.assertEqual(saved["offsetX"], -1600)
-            self.assertFalse(saved["autoHideWhenUnfocused"])
+            self.assertFalse(saved["pasteDirectlyIntoGemini"])
+            self.assertFalse(saved["soundEnabled"])
+            self.assertNotIn("dockPosition", saved)
+            self.assertNotIn("autoHideWhenUnfocused", saved)
 
             reloaded = load_config(root)
             self.assertEqual(reloaded, saved)
@@ -79,10 +76,10 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(load_config(root), DEFAULT_CONFIG)
 
     def test_invalid_enum_values_ignored(self):
-        cfg = sanitize_config({"dockPosition": "sideways", "theme": "neon", "soundVolume": -10})
-        self.assertEqual(cfg["dockPosition"], "bottom")
+        cfg = sanitize_config({"theme": "neon", "soundVolume": -10, "dockPosition": "sideways"})
         self.assertEqual(cfg["theme"], "auto")
         self.assertEqual(cfg["soundVolume"], 0)
+        self.assertNotIn("dockPosition", cfg)
 
 
 class TestPromptsAndSound(unittest.TestCase):
@@ -103,110 +100,85 @@ class TestPromptsAndSound(unittest.TestCase):
         self.assertGreater(len(wav), 2000)
 
 
-class TestDockLayoutAndVisibility(unittest.TestCase):
-    def test_bottom_and_top_docking_centered_and_clamped(self):
-        work = Rect(0, 0, 1920, 1040)
-        gemini = Rect(200, 100, 1400, 900)
-        x_b, y_b = compute_dock_geometry(
-            gemini_rect=gemini,
-            work_area=work,
-            island_width=576,
-            island_height=46,
-            dock_position="bottom",
-            offset_x=0,
-            offset_y=10,
-        )
-        # 居中：200 + (1200 - 576)//2 = 512；贴底：900 - 46 - 10 = 844
-        self.assertEqual((x_b, y_b), (512, 844))
+class TestDesktopWindow(unittest.TestCase):
+    def _make_app(self, td: str) -> DesktopApp:
+        app = DesktopApp(config_dir=Path(td), enable_system_hooks=False)
+        app.cfg["soundEnabled"] = False
+        app.cfg["taskDoneSound"] = False
+        return app
 
-        x_t, y_t = compute_dock_geometry(
-            gemini_rect=gemini,
-            work_area=work,
-            island_width=576,
-            island_height=46,
-            dock_position="top",
-            offset_x=0,
-            offset_y=10,
-        )
-        self.assertEqual((x_t, y_t), (512, 152))
+    def test_window_renders_all_pages_and_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._make_app(td)
+            try:
+                app.dashboard = {
+                    "service": {"state": "ready"},
+                    "projects": [{"id": "demo", "isDefault": True}],
+                    "policies": [{"projectId": "demo", "revision": 1, "policy": {"read": "allow", "write": "ask", "plugins": {"machine_ops": "allow", "web": "allow"}}}],
+                    "activeCalls": [{"id": "c1", "action": "machine_exec", "summary": "running test"}],
+                    "memoryInfo": {"enabled": True, "memoryCount": 12, "checkpointCount": 3, "memoryDir": "D:////mem", "latestCheckpointId": "CKPT-1"},
+                }
+                app.activities = [{"id": "a1", "seq": 1, "action": "machine_read", "status": "succeeded", "summary": "ok", "estTokens": 120}]
+                app.approvals = [{
+                    "id": "apr-1",
+                    "action": "machine_write",
+                    "impact": "high",
+                    "summary": "覆写文件",
+                    "targets": ["D:////demo////a.txt"],
+                    "allowOptions": [{"decision": "allow_once", "label": "允许一次"}, {"decision": "allow_all", "label": "允许全部"}],
+                }]
+                app.selected_project_id = "demo"
+                for page in ("overview", "approvals", "memory", "permissions", "settings"):
+                    app.page = page
+                    app._render_page()
+                    app.root.update_idletasks()
 
-        # Gemini 窗口拖出左边界时应钳制在工作区内部（不丢失悬浮条）
-        offscreen = Rect(-500, 100, 100, 1200)
-        x_c, y_c = compute_dock_geometry(
-            gemini_rect=offscreen,
-            work_area=work,
-            island_width=576,
-            island_height=46,
-            dock_position="bottom",
-        )
-        self.assertGreaterEqual(x_c, 8)
-        self.assertLessEqual(y_c, 1040 - 46 - 8)
+                app.page = "memory"
+                for tab in ("memories", "checkpoints", "projects"):
+                    app._mem_tab = tab
+                    app._render_page()
+                    app.root.update_idletasks()
 
-    def test_visibility_state_machine(self):
-        fg_gemini = GeminiWindowState(found=True, hwnd=100, rect=Rect(0, 0, 1200, 800), minimized=False, is_foreground=True)
-        bg_gemini = GeminiWindowState(found=True, hwnd=100, rect=Rect(0, 0, 1200, 800), minimized=False, is_foreground=False)
-        min_gemini = GeminiWindowState(found=True, hwnd=100, rect=Rect(0, 0, 0, 0), minimized=True, is_foreground=False)
+                app.page = "settings"
+                app._update_info = {
+                    "hasUpdate": True,
+                    "latestVersion": "0.3.0",
+                    "downloadUrl": "https://github.com/SDAS123F/Gemini-Bridge-Desktop/releases/download/v0.3.0/demo.zip",
+                    "releaseUrl": "https://example.com/release",
+                }
+                app._render_page()
+                app.show_toast("测试提示", "ok", 2.0)
+                app.root.update_idletasks()
 
-        # Gemini 前台 -> 显示
-        self.assertTrue(
-            should_island_be_visible(
-                gemini=fg_gemini,
-                dock_position="bottom",
-                auto_hide_when_unfocused=True,
-                has_pending_approval=False,
-                drawer_open=False,
-                own_is_foreground=False,
-                manually_hidden=False,
-            )
-        )
-        # Gemini 切后台且无审批 -> 自动隐藏
-        self.assertFalse(
-            should_island_be_visible(
-                gemini=bg_gemini,
-                dock_position="bottom",
-                auto_hide_when_unfocused=True,
-                has_pending_approval=False,
-                drawer_open=False,
-                own_is_foreground=False,
-                manually_hidden=False,
-            )
-        )
-        # 哪怕 Gemini 最小化且手动隐藏，只要来了待审批必须强制弹出！
-        self.assertTrue(
-            should_island_be_visible(
-                gemini=min_gemini,
-                dock_position="bottom",
-                auto_hide_when_unfocused=True,
-                has_pending_approval=True,
-                drawer_open=False,
-                own_is_foreground=False,
-                manually_hidden=True,
-            )
-        )
-        # 开启自动隐藏时，即使处于悬浮模式、Gemini 切后台也应自动隐藏，不串到别的软件上
-        self.assertFalse(
-            should_island_be_visible(
-                gemini=bg_gemini,
-                dock_position="floating",
-                auto_hide_when_unfocused=True,
-                has_pending_approval=False,
-                drawer_open=False,
-                own_is_foreground=False,
-                manually_hidden=False,
-            )
-        )
-        # 显式关闭自动隐藏的全局常驻悬浮模式 -> 即使 Gemini 在后台也常驻显示
-        self.assertTrue(
-            should_island_be_visible(
-                gemini=bg_gemini,
-                dock_position="floating",
-                auto_hide_when_unfocused=False,
-                has_pending_approval=False,
-                drawer_open=False,
-                own_is_foreground=False,
-                manually_hidden=False,
-            )
-        )
+                # 空状态（无审批 / 无活动 / 无策略 / 报错）
+                app.page = "approvals"
+                app.approvals = []
+                app._render_page()
+                app.page = "overview"
+                app.activities = []
+                app.dashboard = {"service": {"state": "offline"}, "projects": [], "policies": [], "activeCalls": []}
+                app.last_error = "连接失败"
+                app._render_page()
+                app.root.update_idletasks()
+                self.assertIsNotNone(app._scroll)
+            finally:
+                app.shutdown()
+
+    def test_settings_callbacks_persist_and_theme_switch(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._make_app(td)
+            try:
+                app._set_cfg_flag("soundEnabled", False)
+                self.assertFalse(load_config(Path(td))["soundEnabled"])
+                app._change_theme("light")
+                self.assertFalse(app.palette["dark"])
+                self.assertEqual(load_config(Path(td))["theme"], "light")
+                app._change_theme("dark")
+                self.assertTrue(app.palette["dark"])
+                app.show_toast("hello")
+                app.root.update_idletasks()
+            finally:
+                app.shutdown()
 
 
 class TestBridgeClientAndHelpers(unittest.TestCase):
@@ -251,7 +223,7 @@ class TestBridgeClientAndHelpers(unittest.TestCase):
         )
 
     def test_ui_helpers(self):
-        self.assertEqual(__version__, "0.1.0")
+        self.assertEqual(__version__, "0.2.0")
         self.assertEqual(resolve_palette("light")["dark"], False)
         self.assertEqual(resolve_palette("dark")["dark"], True)
         self.assertEqual(format_approval_risk({"action": "machine_write"})[1], "danger")
@@ -279,85 +251,6 @@ class TestBridgeClientAndHelpers(unittest.TestCase):
 
         if IS_WINDOWS and ctypes.sizeof(ctypes.c_void_p) == 8:
             self.assertEqual(ctypes.sizeof(_INPUT), 40, "64 位 Windows 上 INPUT 结构体必须为 40 字节，否则 SendInput 会静默失败")
-
-    def test_move_window_fast_moves_real_tk_toplevel(self):
-        import ctypes
-        from ctypes import wintypes
-        import tkinter as tk
-        from bridge_desktop.win32_dock import (
-            IS_WINDOWS,
-            apply_floating_window_style,
-            apply_round_region,
-            move_window_fast,
-            resolve_toplevel_hwnd,
-        )
-
-        if not IS_WINDOWS:
-            return
-        r = tk.Tk()
-        try:
-            r.overrideredirect(True)
-            r.geometry("240x40+180+600")
-            r.update()
-            wid = int(r.winfo_id())
-            top = resolve_toplevel_hwnd(wid)
-            apply_floating_window_style(wid, no_activate=True, always_on_top=True)
-            apply_round_region(wid, 240, 40, radius=20)
-            # 模拟点击贴顶/贴底即时跳变：直接 SetWindowPos 必须立刻到位
-            move_window_fast(wid, 260, 180)
-            rc = wintypes.RECT()
-            ctypes.windll.user32.GetWindowRect(top, ctypes.byref(rc))
-            self.assertEqual((rc.left, rc.top), (260, 180))
-        finally:
-            r.destroy()
-
-    def test_tk_ui_renders_all_drawers_and_approval_without_tcl_error(self):
-        from bridge_desktop.island_ui import DesktopIslandApp
-
-        with tempfile.TemporaryDirectory() as td:
-            app = DesktopIslandApp(config_dir=Path(td), force_floating=True, enable_system_hooks=False)
-            try:
-                app.dashboard = {
-                    "service": {"state": "ready"},
-                    "projects": [{"id": "demo", "isDefault": True}],
-                    "policies": [{"projectId": "demo", "revision": 1, "policy": {"read": "allow", "write": "ask", "plugins": {"machine_ops": "allow", "web": "allow"}}}],
-                    "activeCalls": [{"id": "c1", "action": "machine_exec", "summary": "running test"}],
-                    "memoryInfo": {"enabled": True, "memoryCount": 12, "checkpointCount": 3, "memoryDir": "D:\\mem", "latestCheckpointId": "CKPT-1"},
-                }
-                app.activities = [{"id": "a1", "action": "machine_read", "status": "succeeded", "summary": "ok", "estTokens": 120}]
-                app.show_toast("测试提示", "ok", 2.0)
-                for tab in ("context", "records", "permissions", "memory", "settings"):
-                    app.active_drawer = tab
-                    app._render_popup(force=True)
-                app.active_drawer = "context"
-                for pmode in ("resume", "save", "recall"):
-                    app._set_ctx_picker(pmode)
-                app._set_ctx_picker(None)
-                app.active_drawer = "settings"
-                app._update_info = {
-                    "hasUpdate": True,
-                    "latestVersion": "0.1.1",
-                    "downloadUrl": "https://github.com/SDAS123F/Gemini-Bridge-Desktop/releases/download/v0.1.1/demo.zip",
-                    "releaseUrl": "https://github.com/SDAS123F/Gemini-Bridge-Desktop/releases/tag/v0.1.1",
-                }
-                app._update_bar_visuals()
-                self.assertTrue(bool(app._bar_widgets["update_btn"].winfo_manager()))
-                app._render_popup(force=True)
-                app.active_drawer = None
-                app.approvals = [{
-                    "id": "apr-1",
-                    "action": "machine_write",
-                    "impact": "high",
-                    "summary": "覆写文件",
-                    "targets": ["D:\\demo\\a.txt"],
-                    "allowOptions": [{"decision": "allow_once", "label": "允许一次"}, {"decision": "allow_all", "label": "允许全部"}],
-                }]
-                app._render_popup(force=True)
-                app.open_memory_studio()
-                self.assertIsNotNone(app._memory_studio)
-                app._memory_studio.win.update_idletasks()
-            finally:
-                app.shutdown()
 
     def test_memory_store_crud_checkpoints_and_injection_prompt(self):
         with tempfile.TemporaryDirectory() as td:
