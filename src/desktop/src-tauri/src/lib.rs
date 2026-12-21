@@ -797,12 +797,24 @@ fn get_config(state: State<RuntimeState>) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_config(state: State<RuntimeState>, config: AppConfig) -> Result<AppConfig, String> {
+fn save_config(app: AppHandle, state: State<RuntimeState>, config: AppConfig) -> Result<AppConfig, String> {
     let clean = persist_config(&config)?;
+    apply_window_theme(&app, &clean);
     if let Ok(mut guard) = state.config.lock() {
         *guard = clean.clone();
     }
     Ok(clean)
+}
+
+fn apply_window_theme(app: &AppHandle, cfg: &AppConfig) {
+    let theme = match cfg.theme.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_theme(theme);
+    }
 }
 
 #[tauri::command]
@@ -993,6 +1005,7 @@ pub fn run() {
 
             // 恢复窗口几何并显示
             restore_window_geometry(&handle);
+            apply_window_theme(&handle, &initial);
             let minimized = std::env::args().any(|a| a == "--minimized");
             if let Some(win) = app.get_webview_window("main") {
                 if minimized {

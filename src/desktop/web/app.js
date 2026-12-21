@@ -57,7 +57,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.3.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.4.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -73,6 +73,8 @@ const state = {
   activeCallSince: 0,
   memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '' },
   pageSig: '',
+  navSig: '',
+  resizeRaf: 0,
   polling: false,
   pollTimer: null,
   manualRefresh: false,
@@ -149,6 +151,120 @@ function flatten(s) {
 function snippet(s, n) {
   const t = flatten(s);
   return t.length > n ? t.slice(0, n) + '…' : t;
+}
+
+/* ---------------- 分段控件滑块 / 自定义弹出选择器 ---------------- */
+
+function positionSegThumb(seg) {
+  if (!seg) return;
+  let thumb = seg.querySelector(':scope > .seg-thumb');
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'seg-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    seg.prepend(thumb);
+  }
+  const btn = seg.querySelector('button.selected');
+  if (!btn) { thumb.classList.remove('ready'); return; }
+  thumb.style.width = btn.offsetWidth + 'px';
+  thumb.style.transform = `translateX(${btn.offsetLeft}px)`;
+  thumb.classList.add('ready');
+}
+
+function initSegs(root = document) {
+  root.querySelectorAll('.seg').forEach((seg) => {
+    if (!seg.querySelector(':scope > .seg-thumb')) {
+      const thumb = document.createElement('span');
+      thumb.className = 'seg-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+      seg.prepend(thumb);
+    }
+    positionSegThumb(seg);
+  });
+}
+
+let pickerState = null;
+function closePickerMenu() {
+  if (!pickerState) return;
+  const { menu, anchor, onClose } = pickerState;
+  pickerState = null;
+  menu.remove();
+  if (anchor) anchor.setAttribute('aria-expanded', 'false');
+  if (onClose) onClose();
+}
+function openPickerMenu(anchor, options, value, onSelect) {
+  if (pickerState && pickerState.anchor === anchor) { closePickerMenu(); return; }
+  closePickerMenu();
+  const menu = document.createElement('div');
+  menu.className = 'picker-menu';
+  menu.setAttribute('role', 'listbox');
+  const checkSvg = '<svg class="check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.2 8.4 3.1 3.1 6.5-7"/></svg>';
+  menu.innerHTML = options.map((o) =>
+    `<button type="button" class="picker-option" role="option" data-value="${esc(o.value)}" aria-selected="${o.value === value}"><span>${esc(o.label)}</span>${checkSvg}</button>`).join('');
+  document.body.appendChild(menu);
+  const rect = anchor.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const margin = 8;
+  const width = Math.min(Math.max(rect.width, 140), window.innerWidth - margin * 2);
+  let left = rect.left;
+  if (left + width > window.innerWidth - margin) left = window.innerWidth - margin - width;
+  let top = rect.bottom + 6;
+  if (top + menuRect.height > window.innerHeight - margin) top = Math.max(margin, rect.top - 6 - menuRect.height);
+  Object.assign(menu.style, { left: `${Math.max(margin, left)}px`, top: `${top}px`, width: `${width}px` });
+  anchor.setAttribute('aria-expanded', 'true');
+
+  const state = { menu, anchor, onClose: null, outsideClick: null };
+  const finish = (chosen) => {
+    if (!pickerState) return;
+    closePickerMenu();
+    if (chosen !== undefined) onSelect(chosen);
+    anchor.focus();
+  };
+  const optionsEls = [...menu.querySelectorAll('.picker-option')];
+  const setActive = (el) => {
+    optionsEls.forEach((o) => o.classList.toggle('active', o === el));
+    if (el) el.focus({ preventScroll: true });
+  };
+  optionsEls.forEach((opt) => {
+    opt.addEventListener('click', () => finish(opt.dataset.value));
+    opt.addEventListener('mousemove', () => { if (document.activeElement !== opt) optionsEls.forEach((o) => o.classList.toggle('active', o === opt)); });
+  });
+  const selected = optionsEls.find((o) => o.getAttribute('aria-selected') === 'true') || optionsEls[0];
+  menu.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const cur = optionsEls.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); finish(); }
+    else if (e.key === 'Tab') { e.preventDefault(); finish(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setActive(optionsEls[(cur + 1 + optionsEls.length) % optionsEls.length]); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(optionsEls[(cur - 1 + optionsEls.length) % optionsEls.length]); }
+    else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const el = optionsEls[cur] || selected;
+      if (el) finish(el.dataset.value);
+    }
+  });
+  const outsideClick = (e) => {
+    if (pickerState && !menu.contains(e.target) && !anchor.contains(e.target)) finish();
+  };
+  state.outsideClick = outsideClick;
+  state.onClose = () => {
+    document.removeEventListener('mousedown', outsideClick, true);
+    window.removeEventListener('resize', onViewportChange);
+  };
+  const onViewportChange = () => { if (pickerState && pickerState.menu === menu) finish(); };
+  document.addEventListener('mousedown', outsideClick, true);
+  window.addEventListener('resize', onViewportChange);
+  pickerState = state;
+  requestAnimationFrame(() => setActive(selected));
+}
+
+function moveSegFocus(segBtn, key) {
+  const btns = [...segBtn.parentElement.querySelectorAll('button:not([disabled])')];
+  const idx = btns.indexOf(segBtn);
+  if (idx < 0) return;
+  const step = (key === 'ArrowLeft' || key === 'ArrowUp') ? -1 : 1;
+  const next = btns[(idx + step + btns.length) % btns.length];
+  if (next) { next.focus(); next.click(); }
 }
 
 /* ---------------- 主题 / 配置 ---------------- */
@@ -231,6 +347,7 @@ function playChime(level = 'normal', volume = 80) {
 /* ---------------- 模态框 ---------------- */
 
 function hideModal(result) {
+  closePickerMenu();
   const backdrop = document.getElementById('backdrop');
   const dialog = document.getElementById('dialog');
   backdrop.hidden = true;
@@ -264,9 +381,10 @@ function confirmDialog({ title, message, confirmLabel = '确定', destructive = 
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'dialogTitle');
     dialog.setAttribute('aria-describedby', 'dialogMessage');
+    hideToast();
     dialog.innerHTML = `
       <h3 class="dialog-title" id="dialogTitle">${esc(title)}</h3>
-      <p class="dialog-message" id="dialogMessage">${esc(message)}</p>
+      <div class="dialog-body"><p class="dialog-message" id="dialogMessage">${esc(message)}</p></div>
       <div class="dialog-actions">
         <button class="btn secondary sm" data-dialog="cancel">取消</button>
         <button class="btn ${destructive ? 'destructive' : 'primary'} sm" data-dialog="ok">${esc(confirmLabel)}</button>
@@ -289,41 +407,47 @@ function openMemoryEditor(rec) {
   state.modalResolve = null;
   const editing = Boolean(rec && rec.id);
   const kinds = [['pin', '置顶'], ['pitfall', '避坑'], ['asset', '资产'], ['fact', '事实']];
+  const kindLabels = Object.fromEntries(kinds);
+  let selectedKind = rec && kindLabels[rec.kind] ? rec.kind : 'pin';
   dialog.className = 'dialog wide';
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'dialogTitle');
+  hideToast();
   dialog.innerHTML = `
     <h3 class="dialog-title" id="dialogTitle">${editing ? '编辑记忆' : '新建记忆'}</h3>
-    <div class="form-field">
-      <label for="mTitle">标题</label>
-      <input class="input" id="mTitle" maxlength="120" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
-    </div>
-    <div class="form-field">
-      <label for="mContent">正文</label>
-      <textarea class="input" id="mContent" rows="7" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
-    </div>
-    <div class="form-grid">
+    <div class="dialog-body">
       <div class="form-field">
-        <label for="mKind">类型</label>
-        <select class="input" id="mKind">
-          ${kinds.map(([v, l]) => `<option value="${v}" ${(rec && rec.kind === v) || (!rec && v === 'pin') ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
+        <label for="mTitle">标题</label>
+        <input class="input" id="mTitle" maxlength="120" placeholder="简短明确的标题" value="${esc(rec ? rec.title : '')}">
       </div>
       <div class="form-field">
-        <label for="mProject">项目库</label>
-        <input class="input" id="mProject" placeholder="global" value="${esc(rec ? rec.project : 'global')}">
+        <label for="mContent">正文</label>
+        <textarea class="input" id="mContent" rows="6" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
       </div>
+      <div class="form-grid">
+        <div class="form-field">
+          <label id="mKindLabel">类型</label>
+          <button type="button" class="input picker-btn" id="mKindBtn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mKindLabel mKindBtnText">
+            <span id="mKindBtnText">${esc(kindLabels[selectedKind])}</span>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+        </div>
+        <div class="form-field">
+          <label for="mProject">项目库</label>
+          <input class="input" id="mProject" placeholder="global" value="${esc(rec ? rec.project : 'global')}">
+        </div>
+      </div>
+      <div class="form-field">
+        <label for="mTags">标签（逗号分隔）</label>
+        <input class="input" id="mTags" placeholder="ui,资产" value="${esc(rec && Array.isArray(rec.tags) ? rec.tags.join(', ') : '')}">
+      </div>
+      <div class="form-field">
+        <label for="mRefs">关联文件路径（每行一个）</label>
+        <textarea class="input" id="mRefs" rows="2" placeholder="D://path//to//file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
+      </div>
+      <div class="form-error" id="mError" role="alert"></div>
     </div>
-    <div class="form-field">
-      <label for="mTags">标签（逗号分隔）</label>
-      <input class="input" id="mTags" placeholder="ui,资产" value="${esc(rec && Array.isArray(rec.tags) ? rec.tags.join(', ') : '')}">
-    </div>
-    <div class="form-field">
-      <label for="mRefs">关联文件路径（每行一个）</label>
-      <textarea class="input" id="mRefs" rows="2" placeholder="D:\\path\\to\\file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
-    </div>
-    <div class="form-error" id="mError" role="alert"></div>
     <div class="dialog-actions">
       <button class="btn secondary sm" id="mCancel">取消</button>
       <button class="btn primary sm" id="mSave">${editing ? '保存修改' : '保存记忆'}</button>
@@ -331,8 +455,16 @@ function openMemoryEditor(rec) {
   backdrop.hidden = false;
   const errEl = dialog.querySelector('#mError');
   const saveBtn = dialog.querySelector('#mSave');
+  const kindBtn = dialog.querySelector('#mKindBtn');
   let saving = false;
   dialog.querySelector('#mCancel').onclick = () => hideModal(false);
+  kindBtn.onclick = () => {
+    openPickerMenu(kindBtn, kinds.map(([value, label]) => ({ value, label })), selectedKind, (value) => {
+      selectedKind = value;
+      const labelEl = dialog.querySelector('#mKindBtnText');
+      if (labelEl) labelEl.textContent = kindLabels[value] || value;
+    });
+  };
   const save = async () => {
     if (saving) return;
     const titleEl = dialog.querySelector('#mTitle');
@@ -341,11 +473,10 @@ function openMemoryEditor(rec) {
     const content = contentEl.value.trim();
     if (!title) { errEl.textContent = '请填写记忆标题。'; titleEl.focus(); return; }
     if (!content) { errEl.textContent = '请填写记忆正文。'; contentEl.focus(); return; }
-    const kind = dialog.querySelector('#mKind').value;
     const project = dialog.querySelector('#mProject').value.trim() || 'global';
     const tags = dialog.querySelector('#mTags').value.trim();
     const refs = dialog.querySelector('#mRefs').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    const payload = { title, content, kind, project, tags, refs };
+    const payload = { title, content, kind: selectedKind, project, tags, refs };
     if (editing) payload.id = rec.id;
     saving = true;
     saveBtn.disabled = true;
@@ -515,19 +646,24 @@ async function manualRefresh() {
 function renderNav() {
   const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
   const checking = !state.dashboard && !state.lastError;
+  const statusText = ready ? '已连接' : (checking ? '连接中…' : '未连接');
+  const statusCls = 'sub ' + (ready ? 'ok' : (checking ? '' : 'err'));
   const sub = document.getElementById('sideStatus');
-  if (sub) {
-    sub.textContent = `桌面伴侣 v${state.system.version} · ${ready ? '已连接' : (checking ? '连接中…' : '未连接')}`;
-    sub.className = 'sub ' + (ready ? 'ok' : (checking ? '' : 'err'));
+  if (sub && (sub.textContent !== statusText || sub.className !== statusCls)) {
+    sub.textContent = statusText;
+    sub.className = statusCls;
   }
+  const navSig = `${state.page}|${state.approvals.length}`;
+  if (navSig === state.navSig) return;
+  state.navSig = navSig;
   const nav = document.getElementById('nav');
   if (!nav) return;
   nav.innerHTML = NAV_ITEMS.map((item) => {
-    const selected = state.page === item.id ? ' selected' : '';
+    const active = state.page === item.id;
     const badge = item.id === 'approvals' && state.approvals.length
       ? `<span class="nav-badge">${state.approvals.length > 99 ? '99+' : state.approvals.length}</span>` : '';
-    const aria = state.page === item.id ? ' aria-current="page"' : '';
-    return `<button type="button" class="nav-item${selected}" data-page="${item.id}"${aria}>${item.icon}<span class="label">${item.label}</span>${badge}</button>`;
+    const aria = active ? ' aria-current="page"' : '';
+    return `<button type="button" class="nav-item${active ? ' selected' : ''}" data-page="${item.id}" title="${item.label}" aria-label="${item.label}"${aria}>${item.icon}<span class="label">${item.label}</span>${badge}</button>`;
   }).join('');
 }
 
@@ -535,16 +671,16 @@ function go(page) {
   if (!NAV_ITEMS.some((n) => n.id === page)) return;
   const changed = state.page !== page;
   state.page = page;
-  state.pageSig = '';
+  if (changed) { state.pageSig = ''; state.navSig = ''; }
   renderNav();
   const scrollEl = document.getElementById('scroll');
   if (changed && scrollEl) scrollEl.scrollTop = 0;
-  renderPage(true);
+  renderPage(true, changed);
   if (page === 'memory') {
     loadMemory(state.memory.loaded).then(() => { if (state.page === 'memory') renderMemoryList(); });
   }
   if (page === 'settings') {
-    refreshSystemStatus().then(() => { if (state.page === 'settings') renderPage(true); });
+    refreshSystemStatus().then(() => { if (state.page === 'settings') { state.pageSig = ''; renderPage(true); } });
   }
 }
 
@@ -556,10 +692,7 @@ function pageSignature() {
     state.page,
     svc.state || '',
     state.lastError,
-    state.updateChecking,
-    state.updateInfo ? JSON.stringify(state.updateInfo) : '',
     state.cfg ? state.cfg.autoApproveAll : '',
-    state.system.hotkeyRegistered,
     state.system.version,
   ].join('|');
   if (state.page === 'overview') {
@@ -568,6 +701,7 @@ function pageSignature() {
       (d.activeCalls || []).map((c) => c.id || c.action).join(','),
       state.activities.slice(0, 5).map((a) => `${a.id || a.seq}:${a.status}`).join(','),
       state.selectedProjectId, mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
+      state.system.hotkey, state.system.hotkeyRegistered,
       state.autoApprovedCount, state.lastPollHHMM,
     ].join('|');
   }
@@ -588,7 +722,9 @@ function pageSignature() {
   if (state.page === 'settings') {
     const c = state.cfg || {};
     return [base, c.connectorName, c.hotkeyEnabled, c.pasteDirectlyIntoGemini, c.soundEnabled,
-      c.taskDoneSound, c.autoCheckUpdates, c.theme, c.soundVolume].join('|');
+      c.taskDoneSound, c.autoCheckUpdates, c.theme, c.soundVolume,
+      state.system.hotkeyRegistered, state.system.hotkey, state.system.hotkeyFallback,
+      state.updateChecking, state.updateInfo ? JSON.stringify(state.updateInfo) : ''].join('|');
   }
   return base;
 }
@@ -597,7 +733,7 @@ function syncPageSig() {
   state.pageSig = pageSignature();
 }
 
-function renderPage(force) {
+function renderPage(force, animate = false) {
   if (!state.cfg) return;
   const sig = pageSignature();
   if (!force && sig === state.pageSig) return;
@@ -616,11 +752,19 @@ function renderPage(force) {
   pageEl.innerHTML = builder();
   state.pageSig = pageSignature();
   if (scrollEl) scrollEl.scrollTop = top;
-  if (state.page === 'memory') renderMemoryList();
+  if (animate) {
+    pageEl.classList.remove('page-enter');
+    void pageEl.offsetWidth;
+    pageEl.classList.add('page-enter');
+  } else {
+    pageEl.classList.remove('page-enter');
+  }
+  if (state.page === 'memory') renderMemoryList(false);
+  initSegs(pageEl);
 }
 
-function pageHeader(title, sub, actionsHTML = '') {
-  return `<div class="page-head"><div><h1 class="page-title">${esc(title)}</h1>${sub ? `<p class="page-sub">${esc(sub)}</p>` : ''}</div>${actionsHTML ? `<div class="page-actions">${actionsHTML}</div>` : ''}</div>`;
+function pageHeader(title, actionsHTML = '') {
+  return `<div class="page-head"><h1 class="page-title">${esc(title)}</h1>${actionsHTML ? `<div class="page-actions">${actionsHTML}</div>` : ''}</div>`;
 }
 
 /* ---------------- 概览页 ---------------- */
@@ -635,57 +779,57 @@ function overviewHTML() {
   const active = d.activeCalls || [];
   const ready = svc.state === 'ready' && !state.lastError;
   const checking = !state.dashboard && !state.lastError;
-  let dotClass = 'danger', title = '未连接到本机服务', desc = state.lastError || '请确认 GeminiBridgeMCPService 服务正在运行（端口 47645），稍后会自动重试。';
+  let dotClass = 'danger', title = '未连接到本机服务';
+  let footer = state.lastError || '请确认 Gemini Bridge 后端服务正在运行，稍后会自动重试。';
+  let footerCls = state.lastError ? ' danger' : '';
   if (checking) {
     dotClass = 'accent pulse';
     title = '正在连接本机服务';
-    desc = '正在读取本机 MCP 服务状态…';
+    footer = '正在读取本机 MCP 服务状态…';
+    footerCls = '';
   } else if (state.approvals.length) {
     dotClass = 'warn';
     title = `等待确认（${state.approvals.length} 项）`;
-    desc = '允许或拒绝后，Gemini 才会继续执行本机操作。';
+    footer = '允许或拒绝后，Gemini 才会继续执行本机操作。';
+    footerCls = '';
   } else if (active.length) {
     dotClass = 'accent';
     title = `正在执行：${String(active[0].action || '本机操作').slice(0, 16)}`;
-    desc = 'Gemini 正在调用本机工具，结束后这里会自动更新。';
+    footer = 'Gemini 正在调用本机工具，结束后会自动更新。';
+    footerCls = '';
   } else if (ready) {
     dotClass = '';
     title = '已连接';
-    desc = `当前项目 ${projName} · 通道 native_stdio · 本机 MCP 服务运行正常。`;
+    const hk = state.cfg.hotkeyEnabled ? `全局热键 ${displayHotkey(state.system.hotkey)}` : '热键已关闭';
+    footer = `当前项目 ${projName} · ${hk}`;
   }
-  const hint = state.cfg.hotkeyEnabled ? `全局热键 ${displayHotkey(state.system.hotkey)}` : '热键已关闭';
-  const actions = `${!ready ? '<button class="btn secondary" data-action="manual-refresh">重新连接</button>' : ''}<button class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
+  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">贴 @ 到 Gemini</button>`;
   let approvalsPreview = '';
   if (state.approvals.length) {
     approvalsPreview = `<div class="section-title">需要确认<span class="hint">${state.approvals.length > 1 ? `共 ${state.approvals.length} 项` : ''}</span></div>` +
       approvalCardHTML(state.approvals[0]) +
-      (state.approvals.length > 1 ? '<button class="btn tinted sm" data-page="approvals" style="margin-bottom:14px">查看全部待审批</button>' : '');
+      (state.approvals.length > 1 ? '<button type="button" class="btn tinted sm" data-page="approvals">查看全部待审批</button>' : '');
   }
   let activityHTML = '';
   if (!state.activities.length) {
-    activityHTML = '<div class="card flush"><div class="empty-inline">暂无本机工具调用记录。在 Gemini 桌面端输入 @Gemini Bridge 调用本机工具后，记录会显示在这里。</div></div>';
+    activityHTML = '<div class="card flush"><div class="empty-inline">在 Gemini 中调用本机工具后，记录会显示在这里。</div></div>';
   } else {
     const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
     activityHTML = `<div class="card flush">${rows}</div>`;
   }
-  return `${pageHeader('概览', '查看本机服务状态，并向 Gemini 桌面端发送指令。')}
+  return `${pageHeader('概览')}
     <div class="card status-card">
-      <div class="status-left">
-        <div class="status-top"><span class="status-dot ${dotClass}"></span><span class="status-title">${esc(title)}</span></div>
-        <div class="status-desc">${esc(desc)}</div>
-      </div>
-      <div class="status-actions">
-        <div class="status-actions-row">${actions}</div>
-        <div class="hotkey-hint">${esc(hint)}</div>
-      </div>
+      <div class="status-top"><span class="status-dot ${dotClass}"></span><span class="status-title">${esc(title)}</span></div>
+      <div class="status-actions-row">${actions}</div>
     </div>
+    <div class="group-footer${footerCls}">${esc(footer)}</div>
     <div class="tiles">
       <div class="tile"><div class="label">待审批</div><div class="value-row"><span class="value">${state.approvals.length}</span><span class="unit">项</span></div></div>
       <div class="tile"><div class="label">近期工具调用</div><div class="value-row"><span class="value">${state.activities.length}</span><span class="unit">次</span></div></div>
       <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
     ${approvalsPreview}
-    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span><span class="spacer"></span><button class="btn ghost sm" data-action="manual-refresh">刷新</button></div>
+    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span><span class="spacer"></span><button type="button" class="btn ghost sm" data-action="manual-refresh">刷新</button></div>
     ${activityHTML}`;
 }
 
@@ -738,12 +882,12 @@ function approvalCardHTML(a) {
 }
 
 function approvalsHTML() {
-  const header = pageHeader('审批', '以下本机操作正在等待你的确认。允许后 Gemini 才会继续执行。');
+  const header = pageHeader('审批');
   if (!state.approvals.length) {
     return header + `<div class="card empty-card">
       <div class="empty-title">没有待审批的操作</div>
-      <div class="empty-desc">需要你确认的本机工具调用会出现在这里，并会播放提示音提醒。</div>
-      <button class="btn secondary sm" data-page="permissions">打开权限设置</button>
+      <div class="empty-desc">需要确认的本机工具调用会出现在这里。</div>
+      <button type="button" class="btn secondary sm" data-page="permissions">打开权限设置</button>
     </div>`;
   }
   return header + state.approvals.map((a) => approvalCardHTML(a)).join('');
@@ -777,10 +921,10 @@ async function loadMemory(force = false) {
 function memoryHTML() {
   const mi = memoryInfo();
   const enabled = mi.enabled !== false;
-  const header = pageHeader('记忆', '浏览、搜索并一键注入项目记忆与检查点快照。',
-    '<button class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button><button class="btn primary sm" data-action="mem-new">新建记忆</button>');
+  const header = pageHeader('记忆',
+    '<button type="button" class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button><button type="button" class="btn primary sm" data-action="mem-new">新建记忆</button>');
   const tabs = [['memories', '记忆'], ['checkpoints', '快照'], ['projects', '项目包']].map(([v, l]) =>
-    `<button role="tab" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
+    `<button type="button" role="tab" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
   return `${header}
     <div class="toolbar">
       <div class="search-box">
@@ -792,32 +936,40 @@ function memoryHTML() {
     <div id="memList"></div>
     <div class="card">
       <div class="mem-active-row">
-        <div>
-          <div class="mem-active-title">自动防失忆</div>
-          <div class="mem-active-desc">开启后会在会话中自动维护记忆与检查点。</div>
-        </div>
+        <div class="mem-active-title">自动防失忆</div>
         <div class="mem-active-controls">
-          <button class="btn secondary sm" data-action="mem-change-dir">更改位置</button>
-          <button class="btn secondary sm" data-action="mem-compact">/compact 存档</button>
-          <button class="switch ${enabled ? 'on' : ''}" role="switch" aria-checked="${enabled}" aria-label="自动防失忆" data-action="mem-toggle-auto"><span class="knob"></span></button>
+          <button type="button" class="btn secondary sm" data-action="mem-change-dir">更改位置</button>
+          <button type="button" class="btn secondary sm" data-action="mem-compact">/compact 存档</button>
+          <button type="button" class="switch ${enabled ? 'on' : ''}" role="switch" aria-checked="${enabled}" aria-label="自动防失忆" data-action="mem-toggle-auto"><span class="knob"></span></button>
         </div>
       </div>
-    </div>`;
+    </div>
+    <div class="group-footer">开启后会在会话中自动维护记忆与检查点。</div>`;
 }
 
-function renderMemoryList() {
+function renderMemoryList(animate = false) {
   const listEl = document.getElementById('memList');
   if (!listEl) return;
+  const paint = (html) => {
+    listEl.innerHTML = html;
+    if (animate) {
+      listEl.classList.remove('list-enter');
+      void listEl.offsetWidth;
+      listEl.classList.add('list-enter');
+    } else {
+      listEl.classList.remove('list-enter');
+    }
+  };
   if (state.memory.loading && !state.memory.loaded) {
-    listEl.innerHTML = `<div class="card state-card"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在读取记忆…</span></div></div>`;
+    paint(`<div class="card state-card"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在读取记忆…</span></div></div>`);
     return;
   }
   if (state.memory.error && !state.memory.loaded) {
-    listEl.innerHTML = `<div class="card state-card">
+    paint(`<div class="card state-card">
       <div class="state-title">无法读取记忆</div>
       <div class="state-desc">${esc(state.memory.error)}</div>
-      <button class="btn primary sm" data-action="mem-retry">重试</button>
-    </div>`;
+      <button type="button" class="btn primary sm" data-action="mem-retry">重试</button>
+    </div>`);
     return;
   }
   const data = state.memory.data || { memories: [], checkpoints: [], projects: [] };
@@ -825,30 +977,30 @@ function renderMemoryList() {
   const tab = state.memory.tab;
   const matches = (parts) => !q || parts.join(' ').toLowerCase().includes(q);
   const errBanner = state.memory.error
-    ? `<div class="inline-error" role="alert"><span>${esc(state.memory.error)}</span><button class="btn ghost sm" data-action="mem-retry">重试</button></div>`
+    ? `<div class="inline-error" role="alert"><span>${esc(state.memory.error)}</span><button type="button" class="btn ghost sm" data-action="mem-retry">重试</button></div>`
     : '';
-  const clearBtn = q ? '<button class="btn secondary sm" data-action="mem-clear-search">清除搜索</button>' : '';
+  const clearBtn = q ? '<button type="button" class="btn secondary sm" data-action="mem-clear-search">清除搜索</button>' : '';
   let out = errBanner;
   if (tab === 'checkpoints') {
     const items = (data.checkpoints || []).filter((c) => matches([c.id, c.title, c.workspace, c.preview]));
     if (!items.length) {
       out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「/compact 存档」生成检查点。'}</div>${clearBtn}</div>`;
-      listEl.innerHTML = out;
+      paint(out);
       return;
     }
     out += items.slice(0, 40).map((c) => `<div class="card">
       <div class="mem-card-head">
         <div class="mem-meta"><span class="mem-kind accent">${c.auto ? '自动快照' : '检查点'}</span><span>${esc(String(c.createdAt || '').slice(0, 16))}</span></div>
         <div class="mem-actions">
-          <button class="btn ghost sm" data-action="ck-delete" data-id="${esc(c.id)}">删除</button>
-          <button class="btn secondary sm" data-action="ck-inject" data-id="${esc(c.id)}">注入</button>
-          <button class="btn tinted sm" data-action="ck-inject-new" data-id="${esc(c.id)}">新对话</button>
+          <button type="button" class="btn ghost sm" data-action="ck-delete" data-id="${esc(c.id)}">删除</button>
+          <button type="button" class="btn secondary sm" data-action="ck-inject" data-id="${esc(c.id)}">注入</button>
+          <button type="button" class="btn tinted sm" data-action="ck-inject-new" data-id="${esc(c.id)}">新对话</button>
         </div>
       </div>
       <div class="mem-title">${esc(c.title || c.id)}</div>
       ${c.preview ? `<div class="mem-snippet">${esc(snippet(c.preview, 110))}</div>` : ''}
     </div>`).join('');
-    listEl.innerHTML = out;
+    paint(out);
     return;
   }
   if (tab === 'projects') {
@@ -856,19 +1008,19 @@ function renderMemoryList() {
     if (q) items = items.filter((p) => String(p.name || '').toLowerCase().includes(q));
     if (!items.length) {
       out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的项目记忆库' : '还没有项目记忆库'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '在 Gemini 中保存记忆后会自动按项目分组。'}</div>${clearBtn}</div>`;
-      listEl.innerHTML = out;
+      paint(out);
       return;
     }
     out += items.slice(0, 30).map((p) => `<div class="card">
       <div class="mem-active-row">
         <div><div class="mem-title" style="margin:0">${esc(p.name)}</div><div class="mem-snippet" style="margin-top:3px">共 ${Number(p.count || 0)} 条记忆</div></div>
         <div class="mem-active-controls">
-          <button class="btn secondary sm" data-action="proj-inject" data-project="${esc(p.name)}">注入当前</button>
-          <button class="btn tinted sm" data-action="proj-inject-new" data-project="${esc(p.name)}">新对话注入</button>
+          <button type="button" class="btn secondary sm" data-action="proj-inject" data-project="${esc(p.name)}">注入当前</button>
+          <button type="button" class="btn tinted sm" data-action="proj-inject-new" data-project="${esc(p.name)}">新对话注入</button>
         </div>
       </div>
     </div>`).join('');
-    listEl.innerHTML = out;
+    paint(out);
     return;
   }
   const items = (data.memories || []).filter((m) => {
@@ -877,7 +1029,7 @@ function renderMemoryList() {
   });
   if (!items.length) {
     out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的记忆' : '还没有记忆'}</div><div class="empty-desc">${q ? '换一个关键词试试，或按 Esc 清空搜索。' : '点击右上角「新建记忆」创建第一条本地记忆。'}</div>${clearBtn}</div>`;
-    listEl.innerHTML = out;
+    paint(out);
     return;
   }
   out += items.slice(0, 40).map((m) => {
@@ -887,10 +1039,10 @@ function renderMemoryList() {
       <div class="mem-card-head">
         <div class="mem-meta"><span class="mem-kind ${tone}">${label}</span><span>${esc(String(m.project || 'global').slice(0, 18))}</span></div>
         <div class="mem-actions">
-          <button class="btn ghost sm" data-action="mem-edit" data-id="${esc(m.id)}">编辑</button>
-          <button class="btn ghost sm" data-action="mem-delete" data-id="${esc(m.id)}">删除</button>
-          <button class="btn secondary sm" data-action="mem-inject" data-id="${esc(m.id)}">注入</button>
-          <button class="btn tinted sm" data-action="mem-inject-new" data-id="${esc(m.id)}">新对话</button>
+          <button type="button" class="btn ghost sm" data-action="mem-edit" data-id="${esc(m.id)}">编辑</button>
+          <button type="button" class="btn ghost sm" data-action="mem-delete" data-id="${esc(m.id)}">删除</button>
+          <button type="button" class="btn secondary sm" data-action="mem-inject" data-id="${esc(m.id)}">注入</button>
+          <button type="button" class="btn tinted sm" data-action="mem-inject-new" data-id="${esc(m.id)}">新对话</button>
         </div>
       </div>
       <div class="mem-title">${esc(m.title || '')}</div>
@@ -898,7 +1050,7 @@ function renderMemoryList() {
       ${tags.length ? `<div class="mem-tags">标签：${esc(tags.join('、'))}</div>` : ''}
     </div>`;
   }).join('');
-  listEl.innerHTML = out;
+  paint(out);
 }
 
 function buildMemoriesPrompt(records) {
@@ -988,37 +1140,37 @@ async function injectProject(project, newChat) {
 /* ---------------- 权限页 ---------------- */
 
 function permissionsHTML() {
-  const header = pageHeader('权限', '控制 Gemini 调用本机工具时是否需要确认，改动会立即生效。');
+  const header = pageHeader('权限');
   const autoOn = Boolean(state.cfg.autoApproveAll);
   const policies = (state.dashboard && state.dashboard.policies) || [];
   const projects = (state.dashboard && state.dashboard.projects) || [];
   let html = header;
   html += `<div class="card auto-card ${autoOn ? 'on' : ''}">
-    <div class="auto-main">
-      <div class="auto-title">完全自动审批</div>
-      <div class="auto-desc">开启后会把所有项目策略设为「允许」，并在 0.4 秒内自动放行新到的本机审批。只影响本机 MCP 操作，可随时关闭。</div>
-      ${autoOn ? `<div class="auto-count">本次运行已自动放行 ${state.autoApprovedCount} 次</div>` : ''}
-    </div>
-    <button class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"><span class="knob"></span></button>
+    <div class="auto-title">完全自动审批</div>
+    <button type="button" class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"><span class="knob"></span></button>
+  </div>
+  <div class="group-footer">
+    <div>开启后会将所有项目策略设为允许，并自动放行新到的本机审批。</div>
+    ${autoOn ? `<div>本次运行已自动放行 ${state.autoApprovedCount} 次。</div>` : ''}
   </div>`;
   if (!autoOn) {
-    html += `<div style="margin:-6px 0 14px"><button class="btn secondary sm" data-action="reset-policies">恢复默认询问策略</button></div>`;
+    html += `<div class="group-actions"><button type="button" class="btn secondary sm" data-action="reset-policies">恢复默认询问策略</button></div>`;
   }
   const entry = policies.find((p) => p.projectId === state.selectedProjectId) || policies[0];
   if (!entry) {
-    return html + `<div class="card empty-card"><div class="empty-title">未找到项目权限策略</div><div class="empty-desc">请确认本机 Gemini Bridge 服务正在运行，并已登记工作区项目。</div><button class="btn secondary sm" data-action="manual-refresh">重新检测</button></div>`;
+    return html + `<div class="card empty-card"><div class="empty-title">未找到项目权限策略</div><div class="empty-desc">请确认本机 Gemini Bridge 服务正在运行，并已登记工作区项目。</div><button type="button" class="btn secondary sm" data-action="manual-refresh">重新检测</button></div>`;
   }
   const pid = String(entry.projectId || '');
   const rev = Number(entry.revision || 1);
   const policy = entry.policy || {};
   const plugins = policy.plugins || {};
-  const projSeg = projects.length > 1 ? `<div class="seg">${projects.slice(0, 4).map((p) => `<button class="${String(p.id) === pid ? 'selected' : ''}" data-action="select-project" data-project="${esc(p.id)}">${esc(String(p.id).slice(0, 12))}</button>`).join('')}</div>` : '';
-  html += `<div class="section-title">项目权限<span class="hint">项目：${esc(pid)}</span>${projSeg ? `<span class="spacer"></span>${projSeg}` : ''}</div>`;
+  const projSeg = projects.length > 1 ? `<div class="seg" role="group" aria-label="选择项目">${projects.slice(0, 4).map((p) => `<button type="button" aria-pressed="${String(p.id) === pid}" class="${String(p.id) === pid ? 'selected' : ''}" data-action="select-project" data-project="${esc(p.id)}">${esc(String(p.id).slice(0, 12))}</button>`).join('')}</div>` : '';
+  html += `<div class="section-title">项目权限<span class="hint">${esc(pid)}</span>${projSeg ? `<span class="spacer"></span>${projSeg}` : ''}</div>`;
   html += '<div class="card policy-card">';
   POLICY_LABELS.forEach(([key, label]) => {
     const cur = key.startsWith('plugin:') ? (plugins[key.split(':')[1]] || 'ask') : (policy[key] || 'ask');
-    const seg = DECISION_CHOICES.map(([val, txt]) => `<button class="${cur === val ? 'selected' : ''}" data-action="set-policy" data-project="${esc(pid)}" data-revision="${rev}" data-key="${esc(key)}" data-val="${val}">${txt}</button>`).join('');
-    html += `<div class="policy-row"><span class="policy-label">${esc(label)}</span><div class="seg">${seg}</div></div>`;
+    const seg = DECISION_CHOICES.map(([val, txt]) => `<button type="button" aria-pressed="${cur === val}" class="${cur === val ? 'selected' : ''}" data-action="set-policy" data-project="${esc(pid)}" data-revision="${rev}" data-key="${esc(key)}" data-val="${val}">${txt}</button>`).join('');
+    html += `<div class="policy-row"><span class="policy-label">${esc(label)}</span><div class="seg" role="group" aria-label="${esc(label)}">${seg}</div></div>`;
   });
   html += '</div>';
   return html;
@@ -1028,21 +1180,16 @@ function permissionsHTML() {
 
 function settingsHTML() {
   const c = state.cfg;
-  const header = pageHeader('设置', '连接、通知、外观与软件更新。');
+  const header = pageHeader('设置');
   const hkName = displayHotkey(state.system.hotkey);
-  const mention = mentionPrefix(c.connectorName).trim();
-  let hotkeyDesc = `在任意窗口按下 ${hkName}，即可将 ${mention} 贴入 Gemini 输入框。`;
-  if (!c.hotkeyEnabled) {
-    hotkeyDesc = '全局热键已关闭。';
-  } else if (state.system.hotkeyRegistered === false) {
-    hotkeyDesc = '当前注册失败：快捷键可能被其他程序占用，可继续使用托盘或页面按钮。';
-  } else if (c.hotkeyEnabled && state.system.hotkeyFallback) {
-    hotkeyDesc = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 ${mention} 贴入 Gemini 输入框。`;
-  }
-  const hotkeyCls = c.hotkeyEnabled && state.system.hotkeyRegistered === false ? 'row-desc danger' : 'row-desc';
+  let hotkeyStatus = `当前全局热键：${hkName}。`;
+  if (!c.hotkeyEnabled) hotkeyStatus = '全局热键已关闭。';
+  else if (state.system.hotkeyRegistered === false) hotkeyStatus = '全局热键注册失败，可能被其他程序占用。';
+  else if (state.system.hotkeyFallback) hotkeyStatus = `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`;
+  const hotkeyCls = c.hotkeyEnabled && state.system.hotkeyRegistered === false ? ' danger' : '';
   const themeOpts = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
-    `<button type="button" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
-  const toggleRow = (title, desc, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div><div class="row-desc">${desc}</div></div>
+    `<button type="button" role="radio" aria-checked="${c.theme === v}" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
+  const toggleRow = (title, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div></div>
     <div class="row-control"><button type="button" class="switch ${value ? 'on' : ''}" role="switch" aria-checked="${Boolean(value)}" aria-label="${title}" data-setting-toggle="${key}"><span class="knob"></span></button></div></div>`;
   const upd = state.updateInfo;
   let updTxt = `当前版本 v${state.system.version}`, updCls = 'muted', hasUpd = false;
@@ -1050,51 +1197,56 @@ function settingsHTML() {
   else if (upd && upd.hasUpdate) { updTxt = `发现新版本 v${upd.latestVersion}（当前 v${state.system.version}）`; updCls = 'warn'; hasUpd = true; }
   else if (upd && upd.error) { updTxt = `检查更新失败：${friendlyError(upd.error)}`; updCls = 'danger'; }
   else if (upd && upd.checked) { updTxt = `已是最新版本 v${state.system.version}`; updCls = 'ok'; }
-  const releaseUrl = (upd && upd.releaseUrl) || 'https://github.com/which0113/gemini-bridge-desktop/releases';
+  const vol = Math.max(0, Math.min(100, Number(c.soundVolume) || 0));
   return `${header}
     <div class="section-title">连接</div>
     <div class="card tight">
       <div class="row">
-        <div class="row-left"><div class="row-title">连接器名称</div><div class="row-desc">贴 @ 时使用的名称，需要与 Gemini 内的连接器名称一致。</div></div>
+        <div class="row-left"><div class="row-title">连接器名称</div></div>
         <div class="row-control"><input class="input" id="connectorName" aria-label="连接器名称" style="width:170px" value="${esc(c.connectorName)}"><button type="button" class="btn primary sm" id="saveConnector" data-action="save-connector" disabled>保存</button></div>
       </div>
       <div class="row">
-        <div class="row-left"><div class="row-title">全局热键</div><div class="${hotkeyCls}" id="hotkeyDesc">${esc(hotkeyDesc)}</div></div>
-        <div class="row-control"><button class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button></div>
+        <div class="row-left"><div class="row-title">全局热键</div></div>
+        <div class="row-control"><button type="button" class="switch ${c.hotkeyEnabled ? 'on' : ''}" role="switch" aria-checked="${Boolean(c.hotkeyEnabled)}" aria-label="全局热键" data-setting-toggle="hotkeyEnabled"><span class="knob"></span></button></div>
       </div>
+    </div>
+    <div class="group-footer">
+      <div>连接器名称需与 Gemini 内的连接器一致。</div>
+      <div id="hotkeyDesc" class="${hotkeyCls}">${esc(hotkeyStatus)}</div>
     </div>
     <div class="section-title">通用</div>
     <div class="card tight">
-      ${toggleRow('直接粘贴进 Gemini', '开启后「贴 @」会自动聚焦 Gemini 并粘贴；关闭时只写入剪贴板。', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
-      ${toggleRow('待审批时播放提示音', '有新的本机操作等待确认时提醒。', 'soundEnabled', c.soundEnabled)}
-      ${toggleRow('任务完成时播放提示音', '后台本机工具调用结束后提醒。', 'taskDoneSound', c.taskDoneSound)}
-      ${toggleRow('自动检查更新', '启动后与每 6 小时在后台检查新版本。', 'autoCheckUpdates', c.autoCheckUpdates)}
-      <div class="row"><div class="row-left"><div class="row-title">外观</div><div class="row-desc">默认跟随 Windows 系统浅色 / 深色设置。</div></div>
-        <div class="row-control"><div class="seg" id="themeSeg">${themeOpts}</div></div></div>
-      <div class="row"><div class="row-left"><div class="row-title">提示音量</div></div>
-        <div class="row-control">
-          <button class="btn secondary sm" data-action="test-approval-sound">试听审批</button>
-          <button class="btn secondary sm" data-action="test-done-sound">试听完成</button>
-          <input class="slider" id="volumeSlider" type="range" min="0" max="100" value="${Number(c.soundVolume || 0)}">
-          <span class="inline-label" id="volumeLabel">${Number(c.soundVolume || 0)}%</span>
+      ${toggleRow('直接粘贴进 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
+      ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
+      ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
+      ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
+      <div class="row"><div class="row-left"><div class="row-title">外观</div></div>
+        <div class="row-control"><div class="seg" id="themeSeg" role="group" aria-label="外观">${themeOpts}</div></div></div>
+      <div class="row volume-row"><div class="row-left"><div class="row-title">提示音量</div></div>
+        <div class="row-control volume-control">
+          <button type="button" class="btn ghost sm" data-action="test-approval-sound">试听审批</button>
+          <button type="button" class="btn ghost sm" data-action="test-done-sound">试听完成</button>
+          <input class="slider" id="volumeSlider" type="range" min="0" max="100" step="1" aria-label="提示音量" value="${vol}" style="--val:${vol}%">
+          <span class="inline-label" id="volumeLabel">${vol}%</span>
         </div>
       </div>
     </div>
+    <div class="group-footer">「直接粘贴进 Gemini」关闭时，贴 @ 仅写入剪贴板。</div>
     <div class="section-title">软件更新</div>
     <div class="card update-card ${hasUpd ? 'warn' : ''}">
-      <div class="update-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px">
+      <div class="update-row">
         <div><div class="card-title">版本与更新</div><div class="update-line ${updCls}">${esc(updTxt)}</div></div>
         <div class="row-control">
-          ${hasUpd ? '<button class="btn primary sm" data-action="open-release">下载新版本</button>' : ''}
-          <button class="btn secondary sm" data-action="check-update" ${state.updateChecking ? 'disabled' : ''}>${state.updateChecking ? '检查中…' : '检查更新'}</button>
-          <button class="btn ghost sm" data-action="open-release">发布页</button>
+          ${hasUpd ? '<button type="button" class="btn primary sm" data-action="open-release">下载新版本</button>' : ''}
+          <button type="button" class="btn secondary sm" data-action="check-update" ${state.updateChecking ? 'disabled' : ''}>${state.updateChecking ? '检查中…' : '检查更新'}</button>
+          <button type="button" class="btn ghost sm" data-action="open-release">发布页</button>
         </div>
       </div>
     </div>
     <div class="card">
       <div class="settings-actions">
-        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version} · 关闭窗口后会最小化到系统托盘并在后台继续运行；如需彻底退出请点击右侧按钮。</div></div>
-        <button class="btn destructive sm" data-action="quit-app">退出应用</button>
+        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version} · 关闭窗口后会最小化到托盘继续运行。</div></div>
+        <button type="button" class="btn destructive sm" data-action="quit-app">退出应用</button>
       </div>
     </div>`;
 }
@@ -1125,7 +1277,9 @@ async function bulkPolicy(decision, keepReadAllow) {
       else nextPolicy[key] = val;
     }
     nextPolicy.plugins = plugins;
-    await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
+    const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
+    entry.policy = (res && res.policy) || nextPolicy;
+    if (res && Number.isFinite(Number(res.revision))) entry.revision = Number(res.revision);
   }
 }
 
@@ -1137,23 +1291,47 @@ async function setPolicyField(el) {
   const policies = (state.dashboard && state.dashboard.policies) || [];
   const entry = policies.find((p) => String(p.projectId) === pid);
   if (!entry) return;
+  const prevPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
   const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
   if (key.startsWith('plugin:')) {
     nextPolicy.plugins = Object.assign({}, nextPolicy.plugins || {}, { [key.split(':')[1]]: val });
   } else {
     nextPolicy[key] = val;
   }
+  // Optimistic UI: move the segmented thumb immediately, save in the background
+  entry.policy = nextPolicy;
+  const seg = el.closest('.seg');
+  if (seg) {
+    seg.querySelectorAll('button').forEach((b) => {
+      const on = b === el;
+      b.classList.toggle('selected', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    positionSegThumb(seg);
+  }
   try {
-    await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
-    toast('权限已生效', 'ok', 1800);
-    await refreshAndRender(true);
+    const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
+    if (res && res.policy) entry.policy = res.policy;
+    if (res && Number.isFinite(Number(res.revision))) {
+      entry.revision = Number(res.revision);
+      document.querySelectorAll('[data-action="set-policy"]').forEach((b) => {
+        if (b.dataset.project === pid) b.dataset.revision = String(entry.revision);
+      });
+    }
+    syncPageSig();
   } catch (e) {
-    toast('保存权限失败：' + friendlyError(e), 'danger', 3500);
+    entry.policy = prevPolicy;
+    toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
     await refreshAndRender(true);
   }
 }
 
-async function setAutoApprove(enabled) {
+async function setAutoApprove(enabled, el) {
+  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: Boolean(enabled) });
+  if (el) {
+    el.classList.toggle('on', Boolean(enabled));
+    el.setAttribute('aria-checked', String(Boolean(enabled)));
+  }
   await saveConfig({ autoApproveAll: Boolean(enabled) });
   if (enabled) {
     try {
@@ -1162,11 +1340,10 @@ async function setAutoApprove(enabled) {
     } catch (e) {
       toast('批量更新策略失败：' + friendlyError(e), 'danger', 3600);
     }
-    await refreshAndRender(true);
   } else {
     toast('已关闭完全自动审批（已有策略保持不变）', 'ok');
-    await refreshAndRender(true);
   }
+  await refreshAndRender(true);
 }
 
 async function resetPolicies() {
@@ -1199,14 +1376,13 @@ async function toggleSetting(key, el) {
     if (desc) {
       const failed = next && state.system.hotkeyRegistered === false;
       const hkName = displayHotkey(state.system.hotkey);
-      const mention = mentionPrefix(state.cfg.connectorName).trim();
       let descText;
       if (!next) descText = '全局热键已关闭。';
-      else if (failed) descText = '当前注册失败：快捷键可能被其他程序占用，可继续使用托盘或页面按钮。';
-      else if (state.system.hotkeyFallback) descText = `默认热键 Alt + Shift + G 被其他程序占用，已自动切换为 ${hkName}；在任意窗口按下即可将 ${mention} 贴入 Gemini 输入框。`;
-      else descText = `在任意窗口按下 ${hkName}，即可将 ${mention} 贴入 Gemini 输入框。`;
+      else if (failed) descText = '全局热键注册失败，可能被其他程序占用。';
+      else if (state.system.hotkeyFallback) descText = `当前全局热键：${hkName}（默认 Alt + Shift + G 被占用，已自动切换）。`;
+      else descText = `当前全局热键：${hkName}。`;
       desc.textContent = descText;
-      desc.className = failed ? 'row-desc danger' : 'row-desc';
+      desc.className = failed ? 'danger' : '';
     }
     toast(next ? (state.system.hotkeyRegistered ? '全局热键已开启' : '热键注册失败：可能被其他程序占用') : '全局热键已关闭', next && !state.system.hotkeyRegistered ? 'warn' : 'ok');
   }
@@ -1254,7 +1430,7 @@ async function handleAction(action, el) {
       await submitApproval(el.dataset.id, el.dataset.decision);
       break;
     case 'toggle-auto-approve':
-      await setAutoApprove(!state.cfg.autoApproveAll);
+      await setAutoApprove(!state.cfg.autoApproveAll, el);
       break;
     case 'reset-policies':
       await resetPolicies();
@@ -1287,11 +1463,15 @@ async function handleAction(action, el) {
       await saveConfig({ theme });
       applyTheme();
       const seg = document.getElementById('themeSeg');
-      if (seg) seg.querySelectorAll('button').forEach((b) => {
-        const on = b.dataset.theme === theme;
-        b.classList.toggle('selected', on);
-        b.setAttribute('aria-pressed', String(on));
-      });
+      if (seg) {
+        seg.querySelectorAll('button').forEach((b) => {
+          const on = b.dataset.theme === theme;
+          b.classList.toggle('selected', on);
+          b.setAttribute('aria-checked', String(on));
+          b.setAttribute('aria-pressed', String(on));
+        });
+        positionSegThumb(seg);
+      }
       syncPageSig();
       break;
     }
@@ -1380,15 +1560,24 @@ async function handleAction(action, el) {
       await pasteAction(buildCompactPrompt(), '/compact');
       break;
     case 'mem-toggle-auto': {
-      const next = !Boolean(memoryInfo().enabled !== false);
+      const prev = Boolean(memoryInfo().enabled !== false);
+      const next = !prev;
+      const applyLocal = (val) => {
+        el.classList.toggle('on', val);
+        el.setAttribute('aria-checked', String(val));
+        if (state.dashboard) state.dashboard.memoryInfo = Object.assign({}, state.dashboard.memoryInfo || {}, { enabled: val });
+        if (state.memory.data) state.memory.data.memoryInfo = Object.assign({}, state.memory.data.memoryInfo || {}, { enabled: val });
+        syncPageSig();
+      };
+      applyLocal(next);
       try {
         await bridge('settings.set', { autoMemoryAnchor: next });
-        if (state.dashboard) state.dashboard.memoryInfo = Object.assign({}, state.dashboard.memoryInfo || {}, { enabled: next });
-        el.classList.toggle('on', next);
-        el.setAttribute('aria-checked', String(next));
         toast(`自动防失忆已${next ? '开启' : '关闭'}`, 'ok', 1800);
         await refreshAndRender(false);
-      } catch (e) { toast('切换失败：' + friendlyError(e), 'danger', 3200); }
+      } catch (e) {
+        applyLocal(prev);
+        toast('切换失败：' + friendlyError(e), 'danger', 3200);
+      }
       break;
     }
     case 'mem-change-dir': {
@@ -1421,9 +1610,20 @@ function bindEvents() {
   pageEl.addEventListener('click', (e) => {
     const tab = e.target.closest('[data-mem-tab]');
     if (tab) {
-      state.memory.tab = tab.dataset.memTab;
-      state.pageSig = '';
-      renderPage(true);
+      const v = tab.dataset.memTab;
+      if (state.memory.tab === v) return;
+      state.memory.tab = v;
+      const seg = tab.closest('.seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach((b) => {
+          const on = b.dataset.memTab === v;
+          b.classList.toggle('selected', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        positionSegThumb(seg);
+      }
+      syncPageSig();
+      renderMemoryList(true);
       return;
     }
     const pageBtn = e.target.closest('[data-page]');
@@ -1437,7 +1637,7 @@ function bindEvents() {
     const t = e.target;
     if (t.id === 'memSearch') {
       state.memory.search = t.value;
-      renderMemoryList();
+      renderMemoryList(false);
     } else if (t.id === 'connectorName') {
       const sb = document.getElementById('saveConnector');
       if (sb) {
@@ -1446,7 +1646,7 @@ function bindEvents() {
       }
     } else if (t.id === 'volumeSlider') {
       const v = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
-      state.cfg.soundVolume = v;
+      t.style.setProperty('--val', v + '%');
       const lbl = document.getElementById('volumeLabel');
       if (lbl) lbl.textContent = v + '%';
     }
@@ -1463,14 +1663,8 @@ function bindEvents() {
   pageEl.addEventListener('keydown', (e) => {
     const segBtn = e.target.closest ? e.target.closest('.seg button') : null;
     if (segBtn && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
-      const btns = [...segBtn.parentElement.querySelectorAll('button:not([disabled])')];
-      const idx = btns.indexOf(segBtn);
-      if (idx >= 0) {
-        e.preventDefault();
-        const step = (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1;
-        const next = btns[(idx + step + btns.length) % btns.length];
-        if (next) { next.focus(); next.click(); }
-      }
+      e.preventDefault();
+      moveSegFocus(segBtn, e.key);
       return;
     }
     if (e.target && e.target.id === 'connectorName' && e.key === 'Enter') {
@@ -1479,7 +1673,7 @@ function bindEvents() {
     } else if (e.target && e.target.id === 'memSearch' && e.key === 'Escape') {
       e.target.value = '';
       state.memory.search = '';
-      renderMemoryList();
+      renderMemoryList(false);
     }
   });
   const toastEl = document.getElementById('toast');
@@ -1512,7 +1706,6 @@ function bindEvents() {
       }
       return;
     }
-    const tag = (e.target && e.target.tagName) || '';
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       if (e.key >= '1' && e.key <= '5') {
         e.preventDefault();
@@ -1526,6 +1719,13 @@ function bindEvents() {
       e.preventDefault();
       manualRefresh();
     }
+  });
+  window.addEventListener('resize', () => {
+    if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
+    state.resizeRaf = requestAnimationFrame(() => {
+      state.resizeRaf = 0;
+      document.querySelectorAll('.seg').forEach(positionSegThumb);
+    });
   });
   listen('navigate', (event) => {
     const page = typeof event.payload === 'string' ? event.payload : (event.payload && event.payload.page);

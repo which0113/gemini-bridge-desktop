@@ -10,7 +10,7 @@
 gemini-bridge-desktop/
 ├── README.md                  本文件
 ├── src/
-│   ├── desktop/               Gemini Bridge Desktop v0.3.1（Tauri 2：Rust 核心 + 原生 WebView2 前端）
+│   ├── desktop/               Gemini Bridge Desktop v0.4.0（Tauri 2：Rust 核心 + 原生 WebView2 前端）
 │   │   ├── package.json       Tauri CLI 脚本（npm run build）
 │   │   ├── web/               前端：index.html / styles.css / app.js（无框架，调用 Tauri 注入的 window.__TAURI__）
 │   │   └── src-tauri/         Rust 核心：窗口、托盘、全局热键、剪贴板、Native Host 桥、配置持久化
@@ -79,7 +79,7 @@ Gemini Bridge Desktop 桌面程序（src/desktop：Tauri 2 + WebView2）
 | **审批** | 当前全部待确认的本机操作卡片：风险徽标、操作与目标路径、允许一次 / 允许全部 / 拒绝 |
 | **记忆** | 搜索 + 记忆 / 快照 / 项目包分段切换、一键注入或新对话注入、打开可视化记忆管理台、自动防失忆开关、更改记忆库位置、/compact 存档 |
 | **权限** | 完全自动审批总开关、恢复默认询问策略、按项目逐项设置（只读/写入/回收站/命令/推送/全机读写/内置浏览器）为 允许 / 询问 / 禁止 |
-| **设置** | 连接器名称、全局热键开关与注册状态、通用开关、外观（跟随系统/浅色/深色）、提示音量滑块与试听、内置浏览器、软件更新、退出应用 |
+| **设置** | 连接器名称、全局热键开关与注册状态、通用开关、外观（跟随系统/浅色/深色）、提示音量滑块与试听、软件更新、退出应用。界面采用 iOS 设置风格：极简列表 + 分组脚注，不再逐行堆叠小字说明 |
 
 交互特性：
 
@@ -90,7 +90,10 @@ Gemini Bridge Desktop 桌面程序（src/desktop：Tauri 2 + WebView2）
 - **内联状态与友好错误**：记忆页首次加载显示「正在读取记忆…」，读取失败时在页面内给出中文原因与「重试」按钮（不暴露原始英文异常）；已有数据刷新失败时保留旧数据并显示可重试的错误条；连接建立前显示「正在连接」而不是误报未连接。
 - **克制的提示**：提示条与空状态只保留文字与语义色，不使用 ✓ / ✕ 等字符；常规刷新等可预期的成功不再弹出提示。
 - **无障碍偏好**：遵循系统「减少动态效果」与「增强对比度」设置；所有常见控件都有可见焦点与可读标签。
-- **外观**：默认跟随 Windows 浅色 / 深色模式，也可手动切换；布局随 WebView2 缩放自适应；统一行高，避免中文字符底部被裁切。
+- **外观**：默认跟随 Windows 浅色 / 深色模式，也可手动切换；原生标题栏同步应用主题；统一行高，避免中文字符底部被裁切。
+- **连续曲率圆角**：采用 CSS `corner-shape: squircle` 还原 iOS 式连续曲率（旧内核自动回退为普通圆角），半径统一为 10 / 14 / 22 px（同心圆角：外半径 − 内边距 = 内半径）。
+- **自适应窗口**：窗口可从 640×480 自由缩放；窄窗口侧栏自动收为图标栏，页面卡片/表单/按钮自动换行；记忆编辑对话框限高并内部滚动、操作按钮固定可见，文本框不再可拖拽拉伸。
+- **流畅动效**：页面切换淡入、记忆页签滑块平滑移动 + 列表淡入、自定义 iOS 风格弹出选择器、滑块（已填充轨道、拖拽缩放）；页签切换与策略修改不再整页重建，轮询不会重建导航，操作即时反馈。
 - **单实例**：重复启动不会出现多个窗口，而是把已有窗口唤到前台。
 - **窗口几何记忆**：关闭时保存大小与位置（物理像素），下次启动恢复。
 - 首次启动不弹窗打扰（窗口初始隐藏，由托盘或再次启动唤出）；支持 `--minimized` 以最小化方式启动。
@@ -179,7 +182,7 @@ scripts\build-installer.bat
 脚本会执行 `npm install` 与 `npx tauri build`，产物为：
 
 - 可执行文件：`src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe`
-- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.3.1_x64-setup.exe`
+- 安装包：`src\desktop\src-tauri\target\release\bundle\nsis\Gemini Bridge_0.4.0_x64-setup.exe`
 
 安装包按当前用户安装（无需管理员），自动安装 WebView2 运行时（若缺失）。也可以直接运行 `src\desktop\src-tauri\target\release\gemini-bridge-desktop.exe` 免安装使用。
 
