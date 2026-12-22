@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.6.0] - 2026-12-23
+
+### Added
+- **Desktop Goal Mode auto-continue (Methods A + C)**: Detects when an active Goal stalls (> 2 min idle with no running tool call), prepends `@<connectorName> `, and auto-sends to the Gemini desktop client. Default Method A waits for ≥ 5s user idle (`GetLastInputInfo`), backs up/restores clipboard text, and restores the previous foreground window. Optional **无障碍模式** (`goalBackgroundUia`, default `false`, right below `Goal 模式` in Settings) attempts background UI Automation (`ValuePattern` + `InvokePattern`) and rest-dialog auto-dismiss first, gracefully falling back to Method A.
+- **Extension rest-reminder auto-dismiss**: `goal_auto_continue.js` now detects safe rest/break reminder dialogs in Gemini web (strictly excluding permission/security/risk dialogs) and clicks the confirmation button automatically, and also prepends `@<connectorName> ` to continuation prompts.
+- **Total tool-call counter**: Added `totalToolCalls` (excluding internal UI actions) to `control_store.py` `dashboard()` and updated the Home tile to "累计工具调用".
+- **Gemini 运行命令 policy**: Added `Gemini 运行命令` row (`允许` / `询问` / `禁止`, default `询问`) in Permissions matching other policy rows and linked to **完全自动审批** and **恢复默认询问策略**; `允许` auto-clicks enabled `允许`/`Allow`, `禁止` auto-clicks `拒绝`/`Deny` on Gemini Desktop's own `运行命令` confirmation prompt via Windows UI Automation.
+- Added `prefers-reduced-transparency: reduce` fallbacks for `.topbar` and `.save-bar` in the Chromium extension.
+
+### Changed
+- Removed `corner-shape: squircle` from desktop `styles.css` (confirmed via A/B test to cause brief WebView2 focus/multi-window switch stalls) while keeping concentric iOS border radii (`10/12/14/20/28px`).
+- Converted all 4 main tabs (`overview`, `approvals`, `memory`, `permissions`) to targeted in-place updates; `#activityCard` now updates row text in place without rebuilding the card shell, and `activity.list` is deferred until the window becomes visible (`180ms` after return).
+- Removed artificial Goal `maxTurns` auto-pause cap from `goal_engine.py` and strengthened `PERSISTENT EXECUTION RULE` in `service.py`.
+- Removed `.sidebar` cross-breakpoint width/padding transitions and `.scroll` `transform: translateZ(0)`; switched `resize` thumb updates to batched `initSegs(document)`.
+- Applied Apple HIG audit & spacing polish to desktop UI (`src/desktop/web/`): removed sidebar collapse button and disabled desktop Toasts globally; capped `.picker-menu` dropdown at 5 visible items (`max-height: 185px`); unified `.sidebar` / `.scroll` top padding (`18px`) and `.page-head` vertical centering (`37px` centerline across first tab, page title, and header actions across all breakpoints); aligned bottom-left `#sideStatus` dot and text with nav icon/label (`28.5px` / `47px`); unified button-group gaps (`10px`), toolbar (`12px`), block margins (`16px`), and dialog form spacing; reordered Memory page header (`新建记忆` left, `记忆文件夹` right) and matched equal-height `34px` toolbar controls (search input left, Segmented Control right).
+- Applied Apple HIG audit fixes to the Chromium extension (`src/backend/extension-chromium/`): fixed all WCAG `< 4.5:1` contrast failures in `style.css`, `cookie_sync.html`, and `bridge_overlay.js`; unified `bridge_overlay.js` palette with Side Panel iOS tokens; converted base/helper font sizes to `rem` and removed `10px`/`10.5px` micro-text; raised `.gb-prefix-del` hit target to `24×24px` and `.desktop-chip-btn`/`.desktop-seg-btn` to `min-height: 28px`; added `@media (prefers-contrast: more)` across all extension stylesheets and `prefers-reduced-motion` + `aria-live="polite"` in `cookie_sync.html`; localized `tunnel`/`serve` to `公网隧道`/`仅本机`; wrapped `corner-shape: squircle` in `@supports`.
+- Enabled SQLite `WAL` mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`) in `control_store.py` to eliminate read/write lock contention during active tool runs.
+
+### Fixed
+- Fixed Goal auto-continue stall lockup (`checkGoalStall` in `app.js`): unlocks `goalNudgedKey` immediately on error with 15s backoff, and retries stalled goals after a 3-minute cooldown (up to 5 retries).
+- Hardened Gemini rest-reminder ("休息一下") auto-dismiss in both `goal_auto_continue.js` (added `isElementVisible()` for background/hidden tabs) and `lib.rs` (dialog-scoped UIA scan with `$unsafeRe` safety exclusion).
+- Fixed multi-window / Win+Tab click focus via `focus_webview_child` targeting `Chrome_RenderWidgetHostHWND` and `ensure_window_foreground` on unfocused clicks.
+- Fixed "本次运行已自动放行 X 次" missing backend policy-allowed calls by tracking `dashboard.totalToolCalls` deltas.
+
 ## [0.5.9] - 2026-12-22
 
 ### Added

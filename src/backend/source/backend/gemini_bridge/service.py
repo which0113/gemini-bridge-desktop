@@ -68,9 +68,14 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
         )
     )
     goal_clause = (
-        "ACTIVE GOAL MODE (已自动开启，无需用户提及 /goal): For any multi-step task, automatically use "
-        "`goal_start(objective, acceptance_criteria, max_turns)` to track progress, `goal_update(completed_step, next_hint)` "
-        "after each milestone, and `goal_finish(summary)` once verified (outputting `GOAL_COMPLETE`).\n\n"
+        "ACTIVE GOAL MODE (已自动开启，无需用户提及 /goal): For any multi-step task, automatically call "
+        "`goal_start(objective, acceptance_criteria)` to track progress, `goal_update(completed_step, next_hint)` "
+        "after each milestone, and `goal_finish(summary)` once ALL acceptance criteria are verified (outputting `GOAL_COMPLETE`).\n"
+        "PERSISTENT EXECUTION RULE (Goal 持续执行铁律): As long as the Goal status is `active` "
+        "and there is NO hard external blocker requiring human credentials/approval, DO NOT stop and wait for the user to reply — "
+        "keep executing the next step immediately. Do NOT end your turn just because a command is still `running`; "
+        "keep polling `command_status` (with reasonable intervals) or proceed with parallel independent work until the command finishes "
+        "and every acceptance criterion passes.\n\n"
         if goal_mode_enabled(state_path)
         else ""
     )
@@ -367,7 +372,7 @@ def build_app(
     @mcp.custom_route("/healthz", methods=["GET"])
     async def health(request):
         # The native host reads this nonce from state readable by the local owner only.
-        if request.headers.get("x-gemini-bridge-check") != nonce:
+        if not hmac.compare_digest(request.headers.get("x-gemini-bridge-check") or "", nonce):
             return PlainTextResponse("ready\n", headers={"Cache-Control": "no-store"})
         return PlainTextResponse("ready\n", headers={
             "Cache-Control": "no-store", "X-Gemini-Bridge-Enforcement": "v1",

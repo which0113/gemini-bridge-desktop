@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.9', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.6.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -92,13 +92,27 @@ const state = {
   updateInfo: null,
   updateChecking: false,
   seenApprovalIds: new Set(),
+  seenActivityIds: null,
+  lastActivitySeq: null,
+  lastTotalToolCalls: null,
   activeCallIds: new Set(),
   activeCallSince: 0,
   lastTaskDoneId: null,
-  memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '' },
+  activeGoal: null,
+  goalCheckAt: 0,
+  goalNudgedKey: '',
+  goalStalled: false,
+  goalAutoSending: false,
+  goalNudgedAt: 0,
+  goalNudgedCount: 0,
+  goalFailBackoffUntil: 0,
+  runCmdCheckAt: 0,
+  runCmdChecking: false,
+  memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '', reqSeq: 0 },
   pageSig: '',
   navSig: '',
   navThumbReady: false,
+  navThumbPage: '',
   hotkeyRecording: false,
   resizeRaf: 0,
   polling: false,
@@ -235,8 +249,9 @@ function initSegs(root = document) {
     thumb.style.transform = `translateX(${dims[i][1]}px)`;
     thumb.classList.add('ready');
   });
-  void pending[0][0].offsetWidth;
-  pending.forEach(([thumb]) => { thumb.style.transition = ''; });
+  requestAnimationFrame(() => {
+    pending.forEach(([thumb]) => { thumb.style.transition = ''; });
+  });
 }
 
 function positionNavThumb(nav, instant = false) {
@@ -824,12 +839,16 @@ async function fetchBackend() {
   const svc = (dash && dash.service) || {};
   if (svc.state === 'ready') {
     let pending = [];
-    try {
-      const a = await bridge('approvals.list');
-      pending = (a.items || []).filter(isPending);
-    } catch (e) {
-      state.lastError = friendlyError(e, 'approvals.list');
+    const pendingCount = Number(dash.pendingCount || 0);
+    if (pendingCount > 0 || state.approvals.length > 0) {
+      try {
+        const a = await bridge('approvals.list');
+        pending = (a.items || []).filter(isPending);
+      } catch (e) {
+        state.lastError = friendlyError(e, 'approvals.list');
+      }
     }
+    let decidedThisPoll = 0;
     if (state.cfg.autoApproveAll && pending.length) {
       let lastApproved = null;
       for (const item of pending) {
@@ -837,6 +856,7 @@ async function fetchBackend() {
         try {
           await bridge('approvals.decide', { id: item.id, decision: 'allow_once' });
           state.autoApprovedCount += 1;
+          decidedThisPoll += 1;
           lastApproved = item;
         } catch (_) { /* 下一轮再试 */ }
       }
@@ -850,13 +870,78 @@ async function fetchBackend() {
       } catch (_) { /* ignore */ }
     }
     state.approvals = pending;
-    try {
-      const act = await bridge('activity.list', { cursor: null });
-      state.activities = (act.items || []).slice(0, 20);
-    } catch (_) { /* ignore */ }
+    const curTotal = Number(dash.totalToolCalls != null ? dash.totalToolCalls : 0);
+    if (state.lastTotalToolCalls === null) {
+      state.lastTotalToolCalls = curTotal;
+    } else if (curTotal > state.lastTotalToolCalls) {
+      const delta = curTotal - state.lastTotalToolCalls;
+      state.lastTotalToolCalls = curTotal;
+      if (state.cfg.autoApproveAll) {
+        const extra = Math.max(0, delta - decidedThisPoll);
+        if (extra > 0) state.autoApprovedCount += extra;
+      }
+    }
+    const curActivitySeq = Number(dash.activitySeq || 0);
+    if (Array.isArray(dash.recentActivities)) {
+      const items = dash.recentActivities.slice(0, 10);
+      state.activities = items;
+      state.lastActivitySeq = curActivitySeq;
+      if (state.seenActivityIds === null) {
+        state.seenActivityIds = new Set(items.map((it) => String(it.id || it.seq || '')).filter(Boolean));
+      }
+    } else {
+      const needFullList = state.seenActivityIds === null || state.activityRefreshing;
+      if (needFullList) {
+        try {
+          const act = await bridge('activity.list', { cursor: null });
+          state.activities = (act.items || []).slice(0, 10);
+        } catch (_) {
+          /* 即使单条日志超大触发 too_large，也不阻塞或死循环重试 */
+        } finally {
+          state.lastActivitySeq = curActivitySeq;
+          if (state.seenActivityIds === null) {
+            state.seenActivityIds = new Set(state.activities.map((it) => String(it.id || it.seq || '')).filter(Boolean));
+          }
+        }
+      }
+      const activeItems = (Array.isArray(dash.activeCalls) ? dash.activeCalls : []).map((c) => ({
+        id: String(c.id || ''),
+        action: c.action || 'tool',
+        status: 'running',
+        summary: c.summary || '',
+        createdAt: c.startedAt || '',
+      }));
+      const lastCall = dash.lastToolCall && dash.lastToolCall.id ? {
+        id: String(dash.lastToolCall.id),
+        action: dash.lastToolCall.action || 'tool',
+        status: dash.lastToolCall.status || 'succeeded',
+        summary: dash.lastToolCall.summary || '',
+        createdAt: dash.lastToolCall.createdAt || '',
+      } : null;
+      const hadRunning = state.activities.some((it) => it && it.status === 'running');
+      if (curActivitySeq !== state.lastActivitySeq || activeItems.length > 0 || hadRunning || (!state.activities.length && lastCall)) {
+        const merged = [];
+        const seen = new Set();
+        const pushItem = (it) => {
+          if (!it) return;
+          const key = String(it.id || '') || `${it.action || ''}:${it.createdAt || ''}`;
+          if (key && seen.has(key)) return;
+          if (key) seen.add(key);
+          merged.push(it);
+        };
+        activeItems.forEach(pushItem);
+        if (lastCall) pushItem(lastCall);
+        state.activities.forEach((it) => {
+          if (it && it.status !== 'running') pushItem(it);
+        });
+        state.activities = merged.slice(0, 10);
+        state.lastActivitySeq = curActivitySeq;
+      }
+    }
   } else {
     state.approvals = [];
     state.activities = [];
+    state.lastActivitySeq = null;
   }
   const projs = dash.projects || [];
   if (projs.length && !projs.some((p) => p.id === state.selectedProjectId)) {
@@ -866,6 +951,116 @@ async function fetchBackend() {
   }
   handleApprovalNotifications();
   handleTaskDoneChime();
+  await checkGoalStall(dash, svc.state === 'ready');
+  checkGeminiRunCommandAutoAllow();
+}
+
+function geminiRunCmdPolicy() {
+  const raw = String((state.cfg && state.cfg.geminiRunCommandPolicy) || '').trim().toLowerCase();
+  if (raw === 'allow' || raw === 'ask' || raw === 'deny') return raw;
+  return state.cfg && state.cfg.autoAllowGeminiRunCommand ? 'allow' : 'ask';
+}
+
+function checkGeminiRunCommandAutoAllow() {
+  const pol = geminiRunCmdPolicy();
+  if (pol === 'ask' || state.runCmdChecking) return;
+  const now = Date.now();
+  if (now - state.runCmdCheckAt < 2500) return;
+  state.runCmdCheckAt = now;
+  state.runCmdChecking = true;
+  invoke('auto_allow_gemini_run_command', { decision: pol })
+    .then((clicked) => {
+      if (clicked && pol === 'allow') state.autoApprovedCount += 1;
+    })
+    .catch(() => {})
+    .finally(() => { state.runCmdChecking = false; });
+}
+
+function buildGoalContinuePrompt(goal) {
+  if (!goal || !goal.objective) return '';
+  const prefix = mentionPrefix((state.cfg && state.cfg.connectorName) || 'Gemini Bridge');
+  const criteria = Array.isArray(goal.criteria) ? goal.criteria : [];
+  const criteriaText = criteria.length ? `；验收标准：${criteria.slice(0, 6).join(' / ')}` : '';
+  return `${prefix}继续完成目标：${goal.objective}${criteriaText}。只要无硬性阻塞，请持续执行并轮询运行中的命令，不要停下等待回复；全部验收通过后调用 goal_finish。`;
+}
+
+async function checkGoalStall(dash, ready) {
+  if (!ready || !state.cfg || !state.cfg.goalModeEnabled) {
+    state.activeGoal = null;
+    state.goalStalled = false;
+    return;
+  }
+  const now = Date.now();
+  if (now - state.goalCheckAt >= 10000) {
+    state.goalCheckAt = now;
+    try {
+      const g = await bridge('goal.get');
+      state.activeGoal = g && g.goal ? g.goal : null;
+    } catch (_) { /* ignore */ }
+  }
+  const goal = state.activeGoal;
+  const activeCalls = (dash && dash.activeCalls) || [];
+  if (!goal || goal.status !== 'active' || activeCalls.length > 0) {
+    state.goalStalled = false;
+    state.goalNudgedKey = '';
+    state.goalNudgedAt = 0;
+    state.goalNudgedCount = 0;
+    return;
+  }
+  const lastTool = dash && dash.lastToolCall;
+  const lastTs = (lastTool && lastTool.createdAt ? Date.parse(lastTool.createdAt) : 0) || (Number(goal.updatedAt || 0) * 1000);
+  const idleMs = lastTs ? (now - lastTs) : 0;
+  const stalled = idleMs >= 120000;
+  state.goalStalled = stalled;
+  if (!stalled) return;
+  if (state.goalAutoSending || now < state.goalFailBackoffUntil) return;
+  const key = `${goal.goalId}:${goal.turnCount || 0}:${lastTs}`;
+  const RETRY_COOLDOWN_MS = 180000;
+  const MAX_RETRIES = 5;
+  if (key !== state.goalNudgedKey) {
+    state.goalNudgedKey = '';
+    state.goalNudgedAt = 0;
+    state.goalNudgedCount = 0;
+  } else if (state.goalNudgedCount >= MAX_RETRIES || (now - state.goalNudgedAt) < RETRY_COOLDOWN_MS) {
+    return;
+  }
+  // 若用户正在本软件输入框中编辑或弹窗打开，暂缓自动切窗发送
+  const activeTag = document.activeElement && document.activeElement.tagName;
+  if (!document.hidden && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || state.modalMode)) return;
+  const prompt = buildGoalContinuePrompt(goal);
+  if (!prompt) return;
+  state.goalAutoSending = true;
+  try {
+    const res = await invoke('paste_to_gemini', {
+      text: prompt,
+      newChat: false,
+      paste: true,
+      autoSend: true,
+      requireIdle: true,
+      restorePrev: true,
+      useUia: Boolean(state.cfg.goalBackgroundUia),
+    });
+    if (String(res || '').includes('暂缓')) {
+      // 用户正在操作键鼠：不记为已处理，等空闲后再自动发送
+      state.goalNudgedKey = '';
+    } else {
+      state.goalNudgedKey = key;
+      state.goalNudgedAt = Date.now();
+      state.goalNudgedCount += 1;
+      state.goalStalled = false;
+      if (state.cfg.soundEnabled) playChime('normal', state.cfg.soundVolume);
+      invoke('notify_if_hidden', {
+        title: 'Goal 模式自动续跑',
+        body: snippet(goal.objective || '已自动发送续跑指令', 64),
+      }).catch(() => {});
+    }
+  } catch (_) {
+    // 发送异常时立刻解锁，15 秒退避后允许自动重试
+    state.goalNudgedKey = '';
+    state.goalFailBackoffUntil = Date.now() + 15000;
+  } finally {
+    state.goalAutoSending = false;
+  }
 }
 
 function handleApprovalNotifications() {
@@ -949,10 +1144,15 @@ async function pollTick() {
       if (state.page === 'overview') renderPage(false);
     }
     state.polling = false;
-    const interval = state.cfg.autoApproveAll
-      ? 600
-      : (document.hidden ? 4500 : (state.approvals.length ? 1000 : 1800));
     clearTimeout(state.pollTimer);
+    const keepBgPoll = Boolean(state.cfg.autoApproveAll || state.cfg.goalModeEnabled || geminiRunCmdPolicy() !== 'ask');
+    if (document.hidden && !keepBgPoll) {
+      state.pollTimer = 0;
+      return;
+    }
+    const interval = document.hidden
+      ? (state.cfg.autoApproveAll ? 1500 : 4500)
+      : (state.cfg.autoApproveAll ? 800 : (state.approvals.length ? 1000 : 1800));
     state.pollTimer = setTimeout(pollTick, interval);
   }
 }
@@ -979,6 +1179,8 @@ function renderNav() {
   if (sub && (sub.textContent !== statusText || sub.className !== statusCls)) {
     sub.textContent = statusText;
     sub.className = statusCls;
+    sub.title = statusText;
+    sub.setAttribute('aria-label', statusText);
   }
   const nav = document.getElementById('nav');
   if (!nav) return;
@@ -1011,8 +1213,11 @@ function renderNav() {
       badge.remove();
     }
   }
-  positionNavThumb(nav, !state.navThumbReady);
-  state.navThumbReady = true;
+  if (!state.navThumbReady || state.navThumbPage !== state.page) {
+    positionNavThumb(nav, !state.navThumbReady);
+    state.navThumbReady = true;
+    state.navThumbPage = state.page;
+  }
 }
 
 function go(page) {
@@ -1052,9 +1257,13 @@ function pageSignature() {
       state.approvals.map((a) => a.id).join(','),
       (d.activeCalls || []).map((c) => c.id || c.action).join(','),
       state.activities.slice(0, 5).map((a) => `${a.id || a.seq}:${a.status}`).join(','),
-      state.selectedProjectId, (d.lastToolCall && d.lastToolCall.projectId) || '', mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
+      state.selectedProjectId,
+      (d.connections && d.connections[0] && d.connections[0].label) || '',
+      (d.lastToolCall && d.lastToolCall.sessionPath) || '',
+      d.totalToolCalls != null ? d.totalToolCalls : (d.activitySeq || 0),
+      mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
       state.system.hotkey, state.system.hotkeyRegistered,
-      state.autoApprovedCount, state.activityRefreshing,
+      state.autoApprovedCount, state.goalStalled, state.activityRefreshing,
     ].join('|');
   }
   if (state.page === 'approvals') {
@@ -1069,11 +1278,11 @@ function pageSignature() {
     const projs = d.projects || [];
     return [base, state.selectedProjectId,
       pols.map((p) => `${p.projectId}:${p.revision}`).join(','),
-      projs.map((p) => p.id).join(','), state.autoApprovedCount].join('|');
+      projs.map((p) => p.id).join(','), state.autoApprovedCount, geminiRunCmdPolicy()].join('|');
   }
   if (state.page === 'settings') {
     const c = state.cfg || {};
-    return [base, c.connectorName, c.hotkeyEnabled, c.goalModeEnabled, c.pasteDirectlyIntoGemini, c.soundEnabled,
+    return [base, c.connectorName, c.hotkeyEnabled, c.goalModeEnabled, c.goalBackgroundUia, c.pasteDirectlyIntoGemini, c.soundEnabled,
       c.taskDoneSound, c.autoCheckUpdates, c.theme, c.soundVolume,
       state.system.hotkeyRegistered, state.system.hotkey, state.system.hotkeyFallback,
       state.selectedProjectId, c.currentProject || '', (d.projects || []).map((p) => p.id).join(','),
@@ -1104,6 +1313,17 @@ function renderPage(force, animate = false) {
     settings: settingsHTML,
   };
   const builder = builders[state.page] || overviewHTML;
+  if (!force) {
+    const inPlace =
+      (state.page === 'overview' && updateOverviewInPlace()) ||
+      (state.page === 'approvals' && updateApprovalsInPlace()) ||
+      (state.page === 'memory' && updateMemoryInPlace()) ||
+      (state.page === 'permissions' && updatePermissionsInPlace());
+    if (inPlace) {
+      state.pageSig = pageSignature();
+      return;
+    }
+  }
   pageEl.innerHTML = builder();
   state.pageSig = pageSignature();
   if (scrollEl) scrollEl.scrollTop = top;
@@ -1127,16 +1347,16 @@ function overviewHTML() {
   const d = state.dashboard || {};
   const svc = d.service || {};
   const mi = d.memoryInfo || {};
-  const projects = d.projects || [];
-  const proj = projects.find((p) => p.id === state.selectedProjectId) || projects.find((p) => p.isDefault) || projects[0];
-  const latestProject = String(
-    (d.activeCalls && d.activeCalls[0] && d.activeCalls[0].projectId) ||
-    (d.lastToolCall && d.lastToolCall.projectId) ||
-    (state.activities[0] && state.activities[0].projectId) ||
-    (proj && proj.id) ||
+  const active = d.activeCalls || [];
+  const latestSession = String(
+    (active[0] && active[0].sessionPath) ||
+    (d.lastToolCall && d.lastToolCall.sessionPath) ||
+    (d.connections && d.connections[0] && d.connections[0].label) ||
     ''
   ).trim();
-  const active = d.activeCalls || [];
+  const totalToolCalls = Number(
+    d.totalToolCalls != null ? d.totalToolCalls : (d.activitySeq != null ? d.activitySeq : state.activities.length)
+  );
   const ready = svc.state === 'ready' && !state.lastError;
   const checking = !state.dashboard && !state.lastError;
   let dotClass = 'danger', title = '未连接到本机服务';
@@ -1160,10 +1380,13 @@ function overviewHTML() {
   } else if (ready) {
     dotClass = '';
     title = '已连接';
-    footer = `当前项目：${latestProject || '无'}`;
+    footer = `当前会话：${latestSession || '无'}`;
     footerCls = '';
   }
-  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">粘贴到 Gemini</button>`;
+  const goalContinueBtn = (ready && state.goalStalled && state.activeGoal)
+    ? '<button type="button" class="btn secondary" data-action="continue-goal">继续 Goal</button>'
+    : '';
+  const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}${goalContinueBtn}<button type="button" class="btn primary" data-action="paste-mention">复制 Gemini Bridge</button>`;
   let approvalsPreview = '';
   if (state.approvals.length) {
     approvalsPreview = `<div class="section-title">需要确认<span class="hint">${state.approvals.length > 1 ? `共 ${state.approvals.length} 项` : ''}</span></div>` +
@@ -1172,20 +1395,103 @@ function overviewHTML() {
   }
   const activityHTML = activityCardHTML();
   return `${pageHeader('首页')}
-    <div class="card status-card">
-      <div class="status-top"><span class="status-dot ${dotClass}"></span><span class="status-title">${esc(title)}</span></div>
-      <div class="status-actions-row">${actions}</div>
+    <div class="card status-card" id="overviewStatusCard">
+      <div class="status-top"><span class="status-dot ${dotClass}" id="overviewStatusDot"></span><span class="status-title" id="overviewStatusTitle">${esc(title)}</span></div>
+      <div class="status-actions-row" id="overviewStatusActions">${actions}</div>
     </div>
-    ${footer ? `<div class="group-footer${footerCls}">${esc(footer)}</div>` : ''}
+    <div class="group-footer${footerCls}" id="overviewStatusFooter"${footer ? '' : ' hidden'}>${esc(footer)}</div>
     <div class="tiles">
-      <div class="tile"><div class="label">待审批</div><div class="value-row"><span class="value">${state.approvals.length}</span><span class="unit">项</span></div></div>
-      <div class="tile"><div class="label">近期工具调用</div><div class="value-row"><span class="value">${state.activities.length}</span><span class="unit">次</span></div></div>
-      <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
+      <div class="tile"><div class="label">待审批</div><div class="value-row"><span class="value" id="tileApprovals">${state.approvals.length}</span><span class="unit">项</span></div></div>
+      <div class="tile"><div class="label">累计工具调用</div><div class="value-row"><span class="value" id="tileCalls">${totalToolCalls}</span><span class="unit">次</span></div></div>
+      <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value" id="tileMemories">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
-    ${approvalsPreview}
+    <div id="overviewApprovalsSlot">${approvalsPreview}</div>
     <div class="section-title">最近活动</div>
     ${activityHTML}
     <div class="group-footer activity-note">在 Gemini 中调用本机工具后，记录会显示在这里。</div>`;
+}
+
+function updateOverviewInPlace() {
+  const dotEl = document.getElementById('overviewStatusDot');
+  const titleEl = document.getElementById('overviewStatusTitle');
+  const footerEl = document.getElementById('overviewStatusFooter');
+  const actionsEl = document.getElementById('overviewStatusActions');
+  const tileApprovals = document.getElementById('tileApprovals');
+  const tileCalls = document.getElementById('tileCalls');
+  const tileMemories = document.getElementById('tileMemories');
+  const approvalsSlot = document.getElementById('overviewApprovalsSlot');
+  if (!dotEl || !titleEl || !footerEl || !actionsEl || !tileApprovals || !tileCalls || !tileMemories || !approvalsSlot) {
+    return false;
+  }
+  const d = state.dashboard || {};
+  const svc = d.service || {};
+  const mi = d.memoryInfo || {};
+  const active = d.activeCalls || [];
+  const latestSession = String(
+    (active[0] && active[0].sessionPath) ||
+    (d.lastToolCall && d.lastToolCall.sessionPath) ||
+    (d.connections && d.connections[0] && d.connections[0].label) ||
+    ''
+  ).trim();
+  const totalToolCalls = Number(
+    d.totalToolCalls != null ? d.totalToolCalls : (d.activitySeq != null ? d.activitySeq : state.activities.length)
+  );
+  const ready = svc.state === 'ready' && !state.lastError;
+  const checking = !state.dashboard && !state.lastError;
+  let dotClass = 'danger', title = '未连接到本机服务';
+  let footer = state.lastError || '请确认 Gemini Bridge 后端服务正在运行，稍后会自动重试。';
+  let footerCls = state.lastError ? ' danger' : '';
+  if (checking) {
+    dotClass = 'accent pulse';
+    title = '正在连接本机服务';
+    footer = '正在读取本机 MCP 服务状态…';
+    footerCls = '';
+  } else if (state.approvals.length) {
+    dotClass = 'warn';
+    title = `等待确认（${state.approvals.length} 项）`;
+    footer = '允许或拒绝后，Gemini 才会继续执行本机操作。';
+    footerCls = '';
+  } else if (active.length) {
+    dotClass = 'accent';
+    title = `正在执行：${String(active[0].action || '本机操作').slice(0, 16)}`;
+    footer = 'Gemini 正在调用本机工具，结束后会自动更新。';
+    footerCls = '';
+  } else if (ready) {
+    dotClass = '';
+    title = '已连接';
+    footer = `当前会话：${latestSession || '无'}`;
+    footerCls = '';
+  }
+  dotEl.className = `status-dot ${dotClass}`;
+  if (titleEl.textContent !== title) titleEl.textContent = title;
+  footerEl.className = `group-footer${footerCls}`;
+  footerEl.hidden = !footer;
+  if (footerEl.textContent !== footer) footerEl.textContent = footer;
+  const apText = String(state.approvals.length);
+  if (tileApprovals.textContent !== apText) tileApprovals.textContent = apText;
+  const callText = String(totalToolCalls);
+  if (tileCalls.textContent !== callText) tileCalls.textContent = callText;
+  const memText = String(Number(mi.memoryCount || 0));
+  if (tileMemories.textContent !== memText) tileMemories.textContent = memText;
+  const nextApprovals = state.approvals.length
+    ? `<div class="section-title">需要确认<span class="hint">${state.approvals.length > 1 ? `共 ${state.approvals.length} 项` : ''}</span></div>` +
+      approvalCardHTML(state.approvals[0]) +
+      (state.approvals.length > 1 ? '<button type="button" class="btn tinted sm" data-page="approvals">查看全部待审批</button>' : '')
+    : '';
+  if (approvalsSlot.dataset.sig !== (state.approvals.map((a) => a.id).join(',') || '')) {
+    approvalsSlot.dataset.sig = state.approvals.map((a) => a.id).join(',');
+    approvalsSlot.innerHTML = nextApprovals;
+  }
+  const actionSig = `${ready ? 1 : 0}:${checking ? 1 : 0}:${state.goalStalled && state.activeGoal ? 1 : 0}`;
+  if (actionsEl.dataset.sig !== actionSig) {
+    actionsEl.dataset.sig = actionSig;
+    const goalContinueBtn = (ready && state.goalStalled && state.activeGoal)
+      ? '<button type="button" class="btn secondary" data-action="continue-goal">继续 Goal</button>'
+      : '';
+    actionsEl.innerHTML = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}${goalContinueBtn}<button type="button" class="btn primary" data-action="paste-mention">复制 Gemini Bridge</button>`;
+  }
+  updateActivityCardOnly();
+  return true;
 }
 
 function activityCardHTML() {
@@ -1202,9 +1508,47 @@ function activityCardHTML() {
 function updateActivityCardOnly() {
   const card = document.getElementById('activityCard');
   if (!card) return false;
+  if (!state.activityRefreshing && state.activities.length && card.classList.contains('activity-card')) {
+    const items = state.activities.slice(0, 5);
+    const existingRows = card.querySelectorAll('.activity-row');
+    if (existingRows.length === items.length) {
+      const map = {
+        succeeded: ['成功', 'ok'], failed: ['失败', 'danger'], denied: ['已拒绝', 'danger'], running: ['执行中', 'accent'],
+      };
+      items.forEach((item, i) => {
+        const row = existingRows[i];
+        const actEl = row.querySelector('.activity-action');
+        const mainEl = row.querySelector('.activity-main');
+        const stEl = row.querySelector('.status-text');
+        const actionTxt = String(item.action || 'tool');
+        if (actEl && actEl.textContent !== actionTxt) actEl.textContent = actionTxt;
+        const summary = snippet(flatten(item.summary || ''), 110);
+        let sumEl = row.querySelector('.activity-summary');
+        if (summary) {
+          if (!sumEl && mainEl) {
+            sumEl = document.createElement('div');
+            sumEl.className = 'activity-summary';
+            mainEl.appendChild(sumEl);
+          }
+          if (sumEl && sumEl.textContent !== summary) sumEl.textContent = summary;
+        } else if (sumEl) {
+          sumEl.remove();
+        }
+        const st = String(item.status || '');
+        const [stText, stCls] = map[st] || [st || '完成', 'muted'];
+        if (stEl) {
+          const nextCls = `status-text ${stCls}`;
+          if (stEl.className !== nextCls) stEl.className = nextCls;
+          if (stEl.textContent !== stText) stEl.textContent = stText;
+        }
+      });
+      return true;
+    }
+    // 行数变化时也只替换卡片内部，保留 .card 外壳与 squircle 遮罩
+    card.innerHTML = items.map((item) => activityRowHTML(item)).join('');
+    return true;
+  }
   card.outerHTML = activityCardHTML();
-  const btn = document.querySelector('#page [data-action="manual-refresh"][data-kind="activity"]');
-  if (btn) btn.disabled = Boolean(state.activityRefreshing);
   return true;
 }
 
@@ -1259,16 +1603,40 @@ function approvalCardHTML(a) {
   </div>`;
 }
 
-function approvalsHTML() {
-  const header = pageHeader('审批');
+function approvalsBodyHTML() {
   if (!state.approvals.length) {
-    return header + `<div class="card empty-card">
+    return `<div class="card empty-card">
       <div class="empty-title">没有待审批的操作</div>
       <div class="empty-actions"><button type="button" class="btn secondary sm" data-page="permissions">打开权限设置</button></div>
     </div>
     <div class="group-footer approvals-note">需要确认的本机工具调用会出现在这里。</div>`;
   }
-  return header + state.approvals.map((a) => approvalCardHTML(a)).join('');
+  return state.approvals.map((a) => approvalCardHTML(a)).join('');
+}
+
+function approvalsHTML() {
+  return `${pageHeader('审批')}<div id="approvalsBody">${approvalsBodyHTML()}</div>`;
+}
+
+function updateApprovalsInPlace() {
+  const body = document.getElementById('approvalsBody');
+  if (!body) return false;
+  body.innerHTML = approvalsBodyHTML();
+  return true;
+}
+
+function updateMemoryInPlace() {
+  const listEl = document.getElementById('memList');
+  if (!listEl) return false;
+  const mi = memoryInfo();
+  const enabled = mi.enabled === true;
+  const sw = document.querySelector('#page [data-action="mem-toggle-auto"]');
+  if (sw) {
+    sw.classList.toggle('on', enabled);
+    sw.setAttribute('aria-checked', String(enabled));
+  }
+  renderMemoryList(false);
+  return true;
 }
 
 /* ---------------- 记忆页 ---------------- */
@@ -1278,21 +1646,26 @@ function memoryInfo() {
 }
 
 async function loadMemory(force = false) {
-  if (state.memory.loading) return;
+  if (state.memory.loading && !force) return;
   if (state.memory.loaded && !force && !state.memory.error) return;
+  const seq = ++state.memory.reqSeq;
   state.memory.loading = true;
   state.memory.error = '';
   if (state.page === 'memory') renderMemoryList();
   try {
     const data = await bridge('memory.list', { limit: 300 });
+    if (seq !== state.memory.reqSeq) return;
     state.memory.data = data || { memories: [], projects: [], checkpoints: [], memoryInfo: {} };
     state.memory.loaded = true;
     state.memory.error = '';
   } catch (e) {
+    if (seq !== state.memory.reqSeq) return;
     state.memory.error = friendlyError(e, 'memory.list');
   } finally {
-    state.memory.loading = false;
-    if (state.page === 'memory') renderMemoryList();
+    if (seq === state.memory.reqSeq) {
+      state.memory.loading = false;
+      if (state.page === 'memory') renderMemoryList();
+    }
   }
 }
 
@@ -1300,7 +1673,7 @@ function memoryHTML() {
   const mi = memoryInfo();
   const enabled = mi.enabled === true;
   const header = pageHeader('记忆',
-    '<button type="button" class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button><button type="button" class="btn primary sm" data-action="mem-new">新建记忆</button>');
+    '<button type="button" class="btn primary sm" data-action="mem-new">新建记忆</button><button type="button" class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button>');
   const tabs = [['memories', '记忆'], ['checkpoints', '快照'], ['projects', '项目包']].map(([v, l]) =>
     `<button type="button" role="tab" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
   return `${header}
@@ -1322,7 +1695,7 @@ function memoryHTML() {
         </div>
       </div>
     </div>
-    <div class="group-footer">自动防失忆默认关闭，开启后在会话中自动维护记忆。点压缩存档可保存当前进度快照。</div>`;
+    <div class="group-footer">自动防失忆开启后自动维护会话记忆。点压缩存档可保存当前进度快照。</div>`;
 }
 
 function renderMemoryList(animate = false) {
@@ -1362,16 +1735,16 @@ function renderMemoryList(animate = false) {
   if (tab === 'checkpoints') {
     const items = (data.checkpoints || []).filter((c) => matches([c.id, c.title, c.workspace, c.preview]));
     if (!items.length) {
-      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的检查点快照' : '暂无检查点快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「压缩存档」生成检查点。'}</div>${clearBtn}</div>`;
+      out += `<div class="card empty-card"><div class="empty-title">${q ? '没有匹配的快照' : '暂无快照'}</div><div class="empty-desc">${q ? '换一个关键词试试。' : '可在下方点击「压缩存档」生成快照。'}</div>${clearBtn}</div>`;
       paint(out);
       return;
     }
     out += items.slice(0, 40).map((c) => `<div class="card">
       <div class="mem-card-head">
-        <div class="mem-meta"><span class="mem-kind accent">${c.auto ? '自动快照' : '检查点'}</span><span>${esc(String(c.createdAt || '').slice(0, 16))}</span></div>
+        <div class="mem-meta"><span class="mem-kind accent">${c.auto ? '自动快照' : '手动快照'}</span><span>${esc(String(c.createdAt || '').slice(0, 16))}</span></div>
         <div class="mem-actions">
-          <button type="button" class="btn secondary sm" data-action="ck-inject" data-id="${esc(c.id)}">注入</button>
-          <button type="button" class="btn tinted sm" data-action="ck-inject-new" data-id="${esc(c.id)}">新对话</button>
+          <button type="button" class="btn secondary sm" data-action="ck-inject" data-id="${esc(c.id)}">注入当前对话</button>
+          <button type="button" class="btn tinted sm" data-action="ck-inject-new" data-id="${esc(c.id)}">在新对话注入</button>
           <button type="button" class="btn destructive sm" data-action="ck-delete" data-id="${esc(c.id)}">删除</button>
         </div>
       </div>
@@ -1393,8 +1766,8 @@ function renderMemoryList(animate = false) {
       <div class="mem-active-row">
         <div><div class="mem-title" style="margin:0">${esc(p.name)}</div><div class="mem-snippet" style="margin-top:3px">共 ${Number(p.count || 0)} 条记忆</div></div>
         <div class="mem-active-controls">
-          <button type="button" class="btn secondary sm" data-action="proj-inject" data-project="${esc(p.name)}">注入当前</button>
-          <button type="button" class="btn tinted sm" data-action="proj-inject-new" data-project="${esc(p.name)}">新对话注入</button>
+          <button type="button" class="btn secondary sm" data-action="proj-inject" data-project="${esc(p.name)}">注入当前对话</button>
+          <button type="button" class="btn tinted sm" data-action="proj-inject-new" data-project="${esc(p.name)}">在新对话注入</button>
         </div>
       </div>
     </div>`).join('');
@@ -1465,12 +1838,13 @@ function buildCompactPrompt() {
   return `${prefix}请立刻调用 \`machine_checkpoint_save\` 把当前会话进度整理为本地检查点存档（包含：已完成改动、核心决策与约束、未完成待办、涉及文件路径与下次续接指令），完成后只返回检查点编号与简短摘要。`;
 }
 
-async function pasteAction(text, label, newChat = false) {
+async function pasteAction(text, label, newChat = false, autoSend = false) {
   try {
     const msg = await invoke('paste_to_gemini', {
       text,
       newChat: Boolean(newChat),
       paste: Boolean(state.cfg.pasteDirectlyIntoGemini),
+      autoSend: Boolean(autoSend),
     });
     toast(`${label}：${msg}`, 'ok', 3200);
   } catch (e) {
@@ -1481,21 +1855,21 @@ async function pasteAction(text, label, newChat = false) {
 async function injectCheckpoint(ckId, newChat) {
   const data = state.memory.data || {};
   const ck = (data.checkpoints || []).find((c) => c.id === ckId);
-  if (!ck) { toast('未找到该检查点', 'danger'); return; }
+  if (!ck) { toast('未找到该快照', 'danger'); return; }
   const prefix = mentionPrefix(state.cfg.connectorName);
   const wsNote = ck.workspace ? `（工作区：${ck.workspace}）` : '';
   try {
     if (Number(ck.chars || 0) > 3200) {
-      const prompt = `${prefix}请调用 machine_load_checkpoint(checkpoint_id="${ck.id}") 读取交接检查点「${ck.title || ck.id}」${wsNote}，然后简明总结当前进度与下一步计划，等待我指示继续。\n快照摘要：${String(ck.preview || '').slice(0, 300)}\n`;
+      const prompt = `${prefix}请调用 machine_load_checkpoint(checkpoint_id="${ck.id}") 读取交接快照「${ck.title || ck.id}」${wsNote}，然后简明总结当前进度与下一步计划，等待我指示继续。\n快照摘要：${String(ck.preview || '').slice(0, 300)}\n`;
       await pasteAction(prompt, `快照 ${String(ck.title || ck.id).slice(0, 12)}`, newChat);
       return;
     }
     const res = await bridge('memory.checkpoint_read', { id: ck.id, maxChars: 3200 });
     const body = String((res && res.body) || ck.preview || '');
-    const prompt = `${prefix}以下是我从本机检查点「${ck.title || ck.id}」（ID: ${ck.id}）${wsNote}注入的交接上下文，请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${body}\n`;
+    const prompt = `${prefix}以下是我从本机快照「${ck.title || ck.id}」（ID: ${ck.id}）${wsNote}注入的交接上下文，请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${body}\n`;
     await pasteAction(prompt, `快照 ${String(ck.title || ck.id).slice(0, 12)}`, newChat);
   } catch (e) {
-    toast('读取检查点失败：' + friendlyError(e), 'danger', 3600);
+    toast('读取快照失败：' + friendlyError(e), 'danger', 3600);
   }
 }
 
@@ -1526,13 +1900,12 @@ function permissionsHTML() {
   let html = header;
   html += `<div class="card auto-card">
     <div class="auto-title">完全自动审批</div>
-    <button type="button" class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"${ready ? '' : ' disabled'}><span class="knob"></span></button>
+    <button type="button" id="autoApproveSwitch" class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"${ready ? '' : ' disabled'}><span class="knob"></span></button>
   </div>
   <div class="auto-meta-row">
-    <div class="auto-count">本次运行已自动放行 ${Number(state.autoApprovedCount || 0)} 次</div>
+    <div class="auto-count" id="autoApprovedCount">本次运行已自动放行 ${Number(state.autoApprovedCount || 0)} 次</div>
     <button type="button" class="btn secondary sm" data-action="reset-policies">恢复默认询问策略</button>
-  </div>
-  <div class="group-footer">开启后会将所有项目策略设为允许，并自动放行新到的本机审批。</div>`;
+  </div>`;
   const entry = policies.find((p) => p.projectId === state.selectedProjectId) || policies[0];
   if (!entry) {
     return html + `<div class="card empty-card"><div class="empty-title">未找到项目权限策略</div><div class="empty-desc">请确认本机 Gemini Bridge 服务正在运行，并已登记工作区项目。</div><button type="button" class="btn secondary sm" data-action="manual-refresh">重新检测</button></div>`;
@@ -1542,14 +1915,61 @@ function permissionsHTML() {
   const policy = entry.policy || {};
   const plugins = policy.plugins || {};
   html += `<div class="section-title">项目权限</div>`;
-  html += '<div class="card policy-card">';
+  html += `<div class="card policy-card" id="policyCard" data-project="${esc(pid)}" data-revision="${rev}">`;
   POLICY_LABELS.forEach(([key, label]) => {
     const cur = key.startsWith('plugin:') ? (plugins[key.split(':')[1]] || 'ask') : (policy[key] || 'ask');
     const seg = DECISION_CHOICES.map(([val, txt]) => `<button type="button" aria-pressed="${cur === val}" class="${cur === val ? 'selected' : ''}" data-action="set-policy" data-project="${esc(pid)}" data-revision="${rev}" data-key="${esc(key)}" data-val="${val}">${txt}</button>`).join('');
     html += `<div class="policy-row"><span class="policy-label">${esc(label)}</span><div class="seg" role="group" aria-label="${esc(label)}">${seg}</div></div>`;
   });
+  const grcVal = geminiRunCmdPolicy();
+  const grcSeg = DECISION_CHOICES.map(([val, txt]) => `<button type="button" aria-pressed="${grcVal === val}" class="${grcVal === val ? 'selected' : ''}" data-action="set-gemini-run-cmd" data-val="${val}">${txt}</button>`).join('');
+  html += `<div class="policy-row"><span class="policy-label">Gemini 运行命令</span><div class="seg" id="geminiRunCmdSeg" role="group" aria-label="Gemini 运行命令">${grcSeg}</div></div>`;
   html += '</div>';
   return html;
+}
+
+function updatePermissionsInPlace() {
+  const countEl = document.getElementById('autoApprovedCount');
+  const swEl = document.getElementById('autoApproveSwitch');
+  const cardEl = document.getElementById('policyCard');
+  if (!countEl || !swEl || !cardEl) return false;
+  const d = state.dashboard || {};
+  const policies = d.policies || [];
+  const entry = policies.find((p) => p.projectId === state.selectedProjectId) || policies[0];
+  if (!entry) return false;
+  const ready = Boolean(d.service && d.service.state === 'ready' && !state.lastError);
+  const autoOn = ready && Boolean(state.cfg.autoApproveAll);
+  swEl.classList.toggle('on', autoOn);
+  swEl.setAttribute('aria-checked', String(autoOn));
+  swEl.disabled = !ready;
+  const nextCount = `本次运行已自动放行 ${Number(state.autoApprovedCount || 0)} 次`;
+  if (countEl.textContent !== nextCount) countEl.textContent = nextCount;
+  const grcSeg = document.getElementById('geminiRunCmdSeg');
+  if (grcSeg) {
+    const grcVal = geminiRunCmdPolicy();
+    grcSeg.querySelectorAll('button[data-action="set-gemini-run-cmd"]').forEach((btn) => {
+      const selected = btn.dataset.val === grcVal;
+      btn.classList.toggle('selected', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+    positionSegThumb(grcSeg, false);
+  }
+  const pid = String(entry.projectId || '');
+  const rev = Number(entry.revision || 1);
+  if (cardEl.dataset.project !== pid) return false;
+  cardEl.dataset.revision = String(rev);
+  const policy = entry.policy || {};
+  const plugins = policy.plugins || {};
+  cardEl.querySelectorAll('button[data-action="set-policy"]').forEach((btn) => {
+    btn.dataset.revision = String(rev);
+    const key = btn.dataset.key || '';
+    const cur = key.startsWith('plugin:') ? (plugins[key.split(':')[1]] || 'ask') : (policy[key] || 'ask');
+    const selected = cur === btn.dataset.val;
+    btn.classList.toggle('selected', selected);
+    btn.setAttribute('aria-pressed', String(selected));
+  });
+  cardEl.querySelectorAll('.seg').forEach((seg) => positionSegThumb(seg, false));
+  return true;
 }
 
 /* ---------------- 设置页 ---------------- */
@@ -1584,10 +2004,11 @@ function settingsHTML() {
           <span class="inline-label" id="volumeLabel">${vol}%</span>
         </div>
       </div>
+      ${toggleRow('复制自动打开 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
       ${toggleRow('Goal 模式', 'goalModeEnabled', c.goalModeEnabled)}
-      ${toggleRow('自动粘贴到 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
+      ${toggleRow('无障碍模式', 'goalBackgroundUia', c.goalBackgroundUia)}
     </div>
-    <div class="group-footer">Goal 模式开启后会自动检测 Gemini 是否因工具调用上限暂停并续跑。自动粘贴到 Gemini 关闭时，粘贴仅写入剪贴板。</div>
+    <div class="group-footer">无障碍模式开启后通过系统无障碍实现后台续跑。</div>
     <div class="section-title">连接</div>
     <div class="card tight" id="connectorCard">
       <div class="row" id="hotkeyRow">
@@ -1774,18 +2195,33 @@ function applyPolicyUIOptimistic(decision, keepReadAllow) {
   });
 }
 
+function syncGeminiRunCmdSegUI(val) {
+  const seg = document.getElementById('geminiRunCmdSeg');
+  if (!seg) return;
+  seg.querySelectorAll('button[data-action="set-gemini-run-cmd"]').forEach((btn) => {
+    const selected = btn.dataset.val === val;
+    btn.classList.toggle('selected', selected);
+    btn.setAttribute('aria-pressed', String(selected));
+  });
+  positionSegThumb(seg, false);
+}
+
 async function setAutoApprove(enabled, el) {
   const on = Boolean(enabled);
-  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: on });
+  const patch = on
+    ? { autoApproveAll: true, geminiRunCommandPolicy: 'allow', autoAllowGeminiRunCommand: true }
+    : { autoApproveAll: false };
+  state.cfg = Object.assign({}, state.cfg, patch);
   if (el) {
     el.classList.toggle('on', on);
     el.setAttribute('aria-checked', String(on));
   }
   if (on) {
     applyPolicyUIOptimistic('allow', false);
+    syncGeminiRunCmdSegUI('allow');
   }
   syncPageSig();
-  await saveConfig({ autoApproveAll: on });
+  await saveConfig(patch);
   if (on) {
     try {
       await bulkPolicy('allow', false);
@@ -1797,15 +2233,17 @@ async function setAutoApprove(enabled, el) {
 }
 
 async function resetPolicies() {
-  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: false });
+  const patch = { autoApproveAll: false, geminiRunCommandPolicy: 'ask', autoAllowGeminiRunCommand: false };
+  state.cfg = Object.assign({}, state.cfg, patch);
   const autoSwitch = document.querySelector('[data-action="toggle-auto-approve"]');
   if (autoSwitch) {
     autoSwitch.classList.remove('on');
     autoSwitch.setAttribute('aria-checked', 'false');
   }
   applyPolicyUIOptimistic('ask', true);
+  syncGeminiRunCmdSegUI('ask');
   syncPageSig();
-  await saveConfig({ autoApproveAll: false });
+  await saveConfig(patch);
   try {
     await bulkPolicy('ask', true);
     syncPageSig();
@@ -1895,6 +2333,15 @@ async function handleAction(action, el) {
     case 'paste-mention':
       await pasteAction(mentionPrefix(state.cfg.connectorName), '@' + state.cfg.connectorName.replace(/^@+/, ''));
       break;
+    case 'continue-goal': {
+      const prompt = buildGoalContinuePrompt(state.activeGoal);
+      if (prompt) {
+        state.goalStalled = false;
+        await pasteAction(prompt, '继续 Goal', false, true);
+        renderPage(true);
+      }
+      break;
+    }
     case 'approve':
       await submitApproval(el.dataset.id, el.dataset.decision);
       break;
@@ -1910,6 +2357,36 @@ async function handleAction(action, el) {
     case 'set-policy':
       await setPolicyField(el);
       break;
+    case 'set-gemini-run-cmd': {
+      const val = String((el && el.dataset.val) || 'ask');
+      if (val !== 'allow' && val !== 'ask' && val !== 'deny') break;
+      if (geminiRunCmdPolicy() === val) break;
+      const seg = el.closest('.seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach((b) => {
+          const on = b.dataset.val === val;
+          b.classList.toggle('selected', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        positionSegThumb(seg);
+      }
+      const patch = {
+        geminiRunCommandPolicy: val,
+        autoAllowGeminiRunCommand: val === 'allow',
+      };
+      if (state.cfg.autoApproveAll) {
+        patch.autoApproveAll = false;
+        const autoSwitch = document.querySelector('[data-action="toggle-auto-approve"]');
+        if (autoSwitch) {
+          autoSwitch.classList.remove('on');
+          autoSwitch.setAttribute('aria-checked', 'false');
+        }
+      }
+      state.cfg = Object.assign({}, state.cfg, patch);
+      syncPageSig();
+      await saveConfig(patch);
+      break;
+    }
     case 'select-project': {
       const id = el.dataset.project || '';
       state.selectedProjectId = id;
@@ -2018,11 +2495,11 @@ async function handleAction(action, el) {
       await injectCheckpoint(el.dataset.id, true);
       break;
     case 'ck-delete': {
-      const ok = await confirmDialog({ title: '删除这个检查点？', message: '删除后无法恢复该快照及其索引记录。', confirmLabel: '删除', destructive: true });
+      const ok = await confirmDialog({ title: '删除这个快照？', message: '删除后无法恢复该快照及其索引记录。', confirmLabel: '删除', destructive: true });
       if (!ok) break;
       try {
         await bridge('memory.checkpoint_delete', { id: el.dataset.id });
-        toast('检查点已删除', 'ok');
+        toast('快照已删除', 'ok');
         state.memory.loaded = false;
         await loadMemory(true);
         await refreshAndRender(false);
@@ -2082,21 +2559,19 @@ async function handleAction(action, el) {
 
 function bindEvents() {
   document.addEventListener('contextmenu', (e) => {
-    const editable = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
-    if (!editable) e.preventDefault();
+    const allow = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"], .main');
+    const hasSelection = Boolean(window.getSelection && window.getSelection().toString());
+    if (!allow && !hasSelection) e.preventDefault();
   });
   document.addEventListener('dragstart', (e) => {
     const editable = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
     if (!editable) e.preventDefault();
   });
-  document.addEventListener('wheel', (e) => {
-    if (e.ctrlKey || e.metaKey) e.preventDefault();
-  }, { passive: false });
   document.addEventListener('keydown', (e) => {
     if (state.hotkeyRecording) return;
     const mod = e.ctrlKey || e.metaKey;
     const key = (e.key || '').toLowerCase();
-    // 屏蔽浏览器默认快捷键与 DevTools
+    // 仅屏蔽浏览器默认打印/保存/查看源码与 DevTools，保留缩放与业务快捷键
     if (e.key === 'F3' || e.key === 'F7' || e.key === 'F12') {
       e.preventDefault();
       return;
@@ -2109,13 +2584,9 @@ function bindEvents() {
       e.preventDefault();
       return;
     }
-    if (mod && (key === 's' || key === 'p' || key === 'u' || key === 'r' || key === 'f' || key === 'g')) {
+    if (mod && (key === 's' || key === 'p' || key === 'u' || key === 'g')) {
       e.preventDefault();
       return;
-    }
-    // 屏蔽 Ctrl + + / - / = / 0 误缩放
-    if (mod && (key === '+' || key === '-' || key === '=' || key === '0')) {
-      e.preventDefault();
     }
   });
   const titlebar = document.getElementById('titlebar');
@@ -2124,7 +2595,6 @@ function bindEvents() {
     let press = null;
     titlebar.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || isControl(e.target)) return;
-      e.preventDefault();
       press = { x: e.clientX, y: e.clientY };
     });
     // 按住后只要有位移即调用非阻塞原生拖动，避免拖动结束后无法立即再次拖动
@@ -2264,7 +2734,14 @@ function bindEvents() {
     if (rec && rec.contains(e.target)) return;
     cancelHotkeyRecording();
   }, true);
-  window.addEventListener('blur', () => { if (state.hotkeyRecording) cancelHotkeyRecording(); });
+  const syncWindowFocus = () => { document.body.classList.toggle('window-inactive', !document.hasFocus()); };
+  window.addEventListener('focus', syncWindowFocus);
+  window.addEventListener('blur', () => {
+    syncWindowFocus();
+    if (state.hotkeyRecording) cancelHotkeyRecording();
+  });
+  syncWindowFocus();
+
   const toastEl = document.getElementById('toast');
   if (toastEl) toastEl.addEventListener('click', hideToast);
   const backdrop = document.getElementById('backdrop');
@@ -2306,6 +2783,7 @@ function bindEvents() {
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      const k = (e.key || '').toLowerCase();
       if (e.key >= '1' && e.key <= '5') {
         e.preventDefault();
         const item = NAV_ITEMS[Number(e.key) - 1];
@@ -2313,6 +2791,13 @@ function bindEvents() {
       } else if (e.key === ',') {
         e.preventDefault();
         go('settings');
+      } else if (k === 'f') {
+        e.preventDefault();
+        if (state.page !== 'memory') go('memory');
+        setTimeout(() => { const el = document.getElementById('memSearch'); if (el) { el.focus(); el.select(); } }, 0);
+      } else if (k === 'r') {
+        e.preventDefault();
+        manualRefresh();
       }
     } else if (e.key === 'F5') {
       e.preventDefault();
@@ -2324,12 +2809,47 @@ function bindEvents() {
     if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
     state.resizeRaf = requestAnimationFrame(() => {
       state.resizeRaf = 0;
-      document.querySelectorAll('.seg').forEach((seg) => positionSegThumb(seg, true));
-      const nav = document.getElementById('nav');
-      if (nav) positionNavThumb(nav, true);
+      initSegs(document);
     });
     clearTimeout(maxSyncTimer);
     maxSyncTimer = setTimeout(() => { syncWindowMaximized(); }, 120);
+  });
+  const focusScrollIfIdle = () => {
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active.closest && active.closest('input, textarea, select, [contenteditable="true"], button')) return;
+      if (!active || active === document.body || active === document.documentElement) {
+        const scrollEl = document.getElementById('scroll');
+        if (scrollEl) {
+          if (!scrollEl.hasAttribute('tabindex')) scrollEl.setAttribute('tabindex', '-1');
+          try { scrollEl.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        }
+      }
+    });
+  };
+  window.addEventListener('mousedown', (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (!document.hasFocus()) {
+      invoke('ensure_window_foreground').catch(() => {});
+    }
+  }, true);
+  window.addEventListener('focus', focusScrollIfIdle);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (!state.cfg || (!state.cfg.autoApproveAll && !state.cfg.goalModeEnabled && geminiRunCmdPolicy() === 'ask')) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = 0;
+      }
+      return;
+    }
+    focusScrollIfIdle();
+    if (!state.polling && !state.pollTimer) {
+      state.pollTimer = setTimeout(() => { pollTick(); }, 180);
+    } else if (!state.polling && state.page === 'overview') {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = setTimeout(() => { pollTick(); }, 180);
+    }
   });
   listen('navigate', (event) => {
     const page = typeof event.payload === 'string' ? event.payload : (event.payload && event.payload.page);
@@ -2347,7 +2867,7 @@ async function init() {
     state.cfg = {
       connectorName: 'Gemini Bridge', theme: 'auto', soundEnabled: true, taskDoneSound: true,
       autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: false, hotkey: 'Alt+Shift+G',
-      pasteDirectlyIntoGemini: true, goalModeEnabled: false, autoApproveAll: false, contextLimitTokens: 256000,
+      pasteDirectlyIntoGemini: true, goalModeEnabled: false, goalBackgroundUia: false, autoAllowGeminiRunCommand: false, geminiRunCommandPolicy: 'ask', autoApproveAll: false, contextLimitTokens: 256000,
       bridgeStateDir: '', currentProject: '', windowGeometry: '',
     };
   }

@@ -9,11 +9,16 @@ HIGH_RISK = {
     "bash", "sh", "dash", "zsh", "fish", "env", "eval", "exec", "source",
     "sudo", "su", "doas", "rm", "dd", "mkfs", "shutdown", "poweroff", "reboot",
     "kill", "pkill", "killall", "systemctl", "chmod", "chown", "curl", "wget",
+    "ssh", "scp", "sftp", "npm", "npx", "yarn", "pnpm", "pip", "pip3", "uv",
+    "cargo", "go", "make", "cmake",
     "python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php", "lua",
 }
 
 _GIT_HIGH_RISK_SUBCOMMANDS = {"push", "config", "alias", "clean", "reset"}
-_GIT_HIGH_RISK_FLAGS = ("-c", "--exec-path", "--config-env")
+_GIT_HIGH_RISK_FLAGS = (
+    "-c", "-C", "--exec-path", "--config-env",
+    "--upload-pack", "--receive-pack", "--git-dir", "--work-tree",
+)
 
 
 def _is_high_risk_git(words):
@@ -28,6 +33,8 @@ pwsh powershell powershell_ise cmd del erase rd rmdir rm ri format diskpart reg 
 schtasks icacls cacls takeown iex invoke-expression invoke-command remove-item clear-content
 remove-itemproperty start-process saps start rundll32 regsvr32 wscript cscript mshta
 stop-computer restart-computer stop-process kill sp sc sc.exe bcdedit
+certutil bitsadmin msiexec forfiles pcalua msdt wmic ssh scp sftp
+npm npx yarn pnpm pip pip3 uv cargo dotnet go make cmake msbuild gradle mvn
 python python3 py node deno bun perl ruby php lua
 """.split())
 

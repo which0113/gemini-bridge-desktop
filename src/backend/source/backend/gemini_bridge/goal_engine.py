@@ -53,7 +53,7 @@ def check_and_handle_tool_limit_pause(directory: str | Path, text: str = "") -> 
         }
     criteria = updated.get("criteria") or []
     criteria_text = ("；验收标准：" + " / ".join(criteria[:6])) if criteria else ""
-    prompt = f"继续完成目标：{updated['objective']}{criteria_text}。全部验收通过后调用 goal_finish。"
+    prompt = f"继续完成目标：{updated['objective']}{criteria_text}。只要无硬性阻塞，请持续执行并轮询运行中的命令，不要停下等待回复；全部验收通过后调用 goal_finish。"
     return {
         "detected": True,
         "goalModeEnabled": True,
@@ -154,10 +154,6 @@ def update_goal(
         record["nextHint"] = str(next_hint).strip()[:400]
     if bump_turn and record.get("status") == "active":
         record["turnCount"] = int(record.get("turnCount") or 0) + 1
-        if record["turnCount"] >= int(record.get("maxTurns") or DEFAULT_MAX_TURNS):
-            record["status"] = "paused"
-            if not record.get("nextHint"):
-                record["nextHint"] = "已达到最大自动续跑轮数，请确认是否继续。"
     if status is not None and status.strip():
         norm = status.strip().lower()
         if norm not in VALID_STATUSES:
@@ -197,7 +193,7 @@ def goal_anchor_snippet(directory: str | Path) -> dict | None:
         "goal_id": record["goalId"],
         "objective": record["objective"],
         "criteria": record.get("criteria") or [],
-        "turn": f"{record.get('turnCount', 0)}/{record.get('maxTurns', DEFAULT_MAX_TURNS)}",
+        "turn": int(record.get("turnCount") or 0),
         "completed_steps": (record.get("completedSteps") or [])[-5:],
         "next_hint": record.get("nextHint") or "",
     }
@@ -219,10 +215,9 @@ def register_goals(ctx) -> None:
     def goal_start(
         objective: str,
         acceptance_criteria: str = "",
-        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> dict:
-        """Start a persistent /goal task with objective, newline-separated acceptance criteria, and max auto-continue turns."""
-        return start_goal(state, objective, criteria=acceptance_criteria, max_turns=max_turns)
+        """Start a persistent /goal task with objective and newline-separated acceptance criteria (no artificial turn cap)."""
+        return start_goal(state, objective, criteria=acceptance_criteria)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
     def goal_status() -> dict:

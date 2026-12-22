@@ -259,14 +259,43 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
     raise ValueError("Unsupported cookie sync phase.")
 
 
-def health(directory):
+_HEALTH_CACHE: dict[str, tuple[float, str, dict]] = {}
+_HEALTH_TTL_SECONDS = 1.5
+_STORE_CACHE: dict[tuple[str, str], Store] = {}
+
+
+def _invalidate_health_cache(directory) -> None:
+    _HEALTH_CACHE.pop(str(directory), None)
+
+
+def _get_cached_store(path: Path, instance: str) -> Store:
+    key = (str(path), str(instance))
+    cached = _STORE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    store = Store(path, note_instance=instance)
+    if len(_STORE_CACHE) >= 8:
+        _STORE_CACHE.clear()
+    _STORE_CACHE[key] = store
+    return store
+
+
+def health(directory, *, bypass_cache: bool = False):
+    cache_key = str(directory)
+    now = time.monotonic()
+    if not bypass_cache:
+        hit = _HEALTH_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _HEALTH_TTL_SECONDS:
+            return hit[1], dict(hit[2])
     try:
         runtime = read_json(directory / "runtime.json", {})
     except (ValueError, RecursionError):
+        _HEALTH_CACHE.pop(cache_key, None)
         return None, {}
     if (not isinstance(runtime, dict) or type(runtime.get("port")) is not int
             or not 1 <= runtime["port"] <= 65535 or not isinstance(runtime.get("origin"), str)
             or not isinstance(runtime.get("nonce"), str) or not runtime["nonce"]):
+        _HEALTH_CACHE.pop(cache_key, None)
         return None, {}
     connection = http.client.HTTPConnection("127.0.0.1", runtime["port"], timeout=1.25)
     try:
@@ -275,12 +304,14 @@ def health(directory):
         if (reply.status == 200 and reply.read(16) == b"ready\n"
             and reply.getheader("X-Gemini-Bridge-Enforcement") == "v1"
             and reply.getheader("X-Gemini-Bridge-Catalog") == runtime["origin"]):
-            return runtime["origin"], {"port": runtime["port"], "version": __version__,
-                                       "origin": runtime["origin"]}
+            info = {"port": runtime["port"], "version": __version__, "origin": runtime["origin"]}
+            _HEALTH_CACHE[cache_key] = (now, runtime["origin"], info)
+            return runtime["origin"], dict(info)
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
         connection.close()
+    _HEALTH_CACHE.pop(cache_key, None)
     return None, {}
 
 
@@ -605,9 +636,10 @@ def dispatch(request, directory=None):
         return error("invalid_request", "Unexpected or missing native message fields.")
     try:
         directory = directory if directory is not None else state_dir()
-        instance, service = health(directory)
+        bypass_health = op in {"tunnel.refresh", "repo.apply_update", "projects.add", "projects.remove"}
+        instance, service = health(directory, bypass_cache=bypass_health)
         path = directory / "control.sqlite3"
-        store = Store(path, note_instance=instance) if instance and path.is_file() else None
+        store = _get_cached_store(path, instance) if instance and path.is_file() else None
         if op == "dashboard.get":
             data = dashboard(directory, store, instance, service)
         elif op == "settings.set":

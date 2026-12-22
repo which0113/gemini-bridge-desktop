@@ -19,10 +19,82 @@
     /(?:reply|type|say)\s+["'`]?continue["'`]?\s+to\s+proceed/i,
   ];
 
+  const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
+  const REST_DIALOG_RE = /休息一下|休息一会|休息一会儿|休息片刻|注意休息|稍微休息|聊了好一会儿|而不是真人|长时间.{0,6}(?:使用|对话)|take\s+a\s+break|time\s+for\s+a\s+break|step\s+away|been\s+chatting\s+for/i;
+  const UNSAFE_DIALOG_RE = /风险|权限|命令|敏感|允许|拒绝|删除|risk|permission|command|approve|deny|delete|security/i;
+  const REST_CONFIRM_BTN_RE = /^(?:我知道了|知道了|继续|继续聊天|确定|好的|继续使用|关闭|got\s+it|continue|ok|okay|dismiss|keep\s+going|close)$/i;
+
   let lastHandledKey = "";
   let lastSentAt = 0;
+  let lastDismissAt = 0;
   let checking = false;
   let debounceTimer = 0;
+
+  function isElementVisible(el) {
+    if (!el || !(el instanceof HTMLElement)) return false;
+    if (el.hidden) return false;
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+    if (document.hidden) {
+      let cur = el.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.hidden) return false;
+        const pst = getComputedStyle(cur);
+        if (pst.display === "none" || pst.visibility === "hidden" || pst.opacity === "0") return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function getConnectorPrefix() {
+    const area = ext?.storage?.local;
+    const fallback = "@Gemini Bridge ";
+    if (!area) return Promise.resolve(fallback);
+    const format = (raw) => {
+      const clean = String(raw || "Gemini Bridge").trim().replace(/^@+/, "");
+      return clean ? `@${clean} ` : fallback;
+    };
+    if (globalThis.browser?.storage?.local?.get) {
+      return area.get(CONNECTOR_NAME_KEY).then((r) => format(r && r[CONNECTOR_NAME_KEY])).catch(() => fallback);
+    }
+    return new Promise((resolve) => {
+      try {
+        area.get([CONNECTOR_NAME_KEY], (r) => {
+          if (globalThis.chrome?.runtime?.lastError) return resolve(fallback);
+          resolve(format(r && r[CONNECTOR_NAME_KEY]));
+        });
+      } catch {
+        resolve(fallback);
+      }
+    });
+  }
+
+  function dismissRestDialog() {
+    if (Date.now() - lastDismissAt < 4000) return false;
+    const dialogs = document.querySelectorAll(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], mat-dialog-container, .cdk-overlay-pane'
+    );
+    for (const dlg of dialogs) {
+      if (!isElementVisible(dlg)) continue;
+      const text = (dlg.innerText || dlg.textContent || "").trim();
+      if (!text || text.length > 600 || !REST_DIALOG_RE.test(text) || UNSAFE_DIALOG_RE.test(text)) continue;
+      const buttons = dlg.querySelectorAll('button, [role="button"]');
+      for (const btn of buttons) {
+        if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true" || !isElementVisible(btn)) continue;
+        const label = (btn.innerText || btn.textContent || btn.getAttribute("aria-label") || "").trim();
+        if (REST_CONFIRM_BTN_RE.test(label)) {
+          btn.click();
+          lastDismissAt = Date.now();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   function sendCheckPause(text) {
     const payload = { channel: CHANNEL, op: "goal.check_pause", text };
@@ -132,6 +204,7 @@
   }
 
   async function inspectPause() {
+    dismissRestDialog();
     if (checking || document.hidden || isGenerating()) return;
     if (Date.now() - lastSentAt < COOLDOWN_MS) return;
     const text = getLastAssistantText();
@@ -146,7 +219,10 @@
       const reply = await sendCheckPause(tail);
       const data = reply && reply.ok ? reply.data : null;
       if (!data || !data.shouldContinue || !data.prompt) return;
-      if (submitPrompt(String(data.prompt))) {
+      const rawPrompt = String(data.prompt);
+      const prefix = await getConnectorPrefix();
+      const fullPrompt = rawPrompt.trimStart().startsWith("@") ? rawPrompt : `${prefix}${rawPrompt}`;
+      if (submitPrompt(fullPrompt)) {
         lastHandledKey = key;
         lastSentAt = Date.now();
       }

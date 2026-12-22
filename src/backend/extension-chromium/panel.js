@@ -1228,7 +1228,7 @@ function setupControls() {
   } catch {}
   applyTheme(savedTheme);
 
-  $("theme-toggle").addEventListener("click", () => {
+  $("theme-toggle")?.addEventListener("click", () => {
     const idx = THEME_CYCLE.indexOf(state.theme);
     const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
     applyTheme(next);

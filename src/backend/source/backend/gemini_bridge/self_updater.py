@@ -286,17 +286,6 @@ def _locate_payload_roots(unpacked_dir: Path) -> tuple[Path, Path | None]:
         return cand / "source", (ext_dir if ext_dir.is_dir() else None)
     if (cand / "backend").is_dir() and (cand / "plugins").is_dir():
         ext_dir = cand / "dist" / "chromium"
-        if not ext_dir.is_dir() and (cand / "extension" / "build.mjs").is_file():
-            node = shutil.which("node")
-            if node:
-                subprocess.run(
-                    [node, "extension/build.mjs", "--target=chromium"],
-                    cwd=str(cand),
-                    check=True,
-                    timeout=45,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
         return cand, (ext_dir if ext_dir.is_dir() else None)
 
 
@@ -390,12 +379,18 @@ def apply_plus_update(
         zip_file = tmp_dir / "release.zip"
         (downloader or _download_bytes)(clean_url, zip_file)
         cached = _metadata(directory / "update-cache.json")
+        if downloader is None and cached.get("downloadUrl") != clean_url and "/releases/download/" in clean_url:
+            refreshed = check_plus_update(directory, force=True)
+            if isinstance(refreshed, dict) and refreshed.get("ok"):
+                cached = refreshed
         expected_digest = str(cached.get("assetDigest") or "").strip().lower()
         if cached.get("downloadUrl") == clean_url and expected_digest.startswith("sha256:"):
             actual_hex = hashlib.sha256(zip_file.read_bytes()).hexdigest().lower()
             expected_hex = expected_digest.split(":", 1)[1].strip()
-            if expected_hex and actual_hex != expected_hex:
+            if not expected_hex or actual_hex != expected_hex:
                 raise ValueError("更新包 SHA-256 校验不匹配，已中止更新。")
+        elif downloader is None and "/releases/download/" in clean_url and not expected_digest:
+            raise ValueError("更新包缺少官方 SHA-256 摘要，已中止安装。")
         unpack_dir = tmp_dir / "unpacked"
         unpack_dir.mkdir()
         _safe_extract_zip(zip_file, unpack_dir)

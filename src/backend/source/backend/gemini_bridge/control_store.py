@@ -82,17 +82,51 @@ class Store(NoteRouting):
             if "chat_path" not in act_cols:
                 db.execute("ALTER TABLE activity ADD COLUMN chat_path TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS activity_session ON activity(chat_path,created)")
+            db.execute("CREATE INDEX IF NOT EXISTS activity_action ON activity(action)")
 
     @contextmanager
     def tx(self):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA busy_timeout=5000")
+            if not getattr(self, "_wal_ready", False):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("PRAGMA synchronous=NORMAL")
+                    self._wal_ready = True
+                except sqlite3.OperationalError:
+                    pass
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 yield db
         finally:
             db.close()
+
+    @contextmanager
+    def readonly_tx(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            try:
+                yield db
+            finally:
+                db.rollback()
+        finally:
+            db.close()
+
+    def _expire_if_needed(self):
+        with self.readonly_tx() as db:
+            has_expired = db.execute(
+                "SELECT 1 FROM approvals WHERE expires<=? AND status IN ('pending','approved') LIMIT 1",
+                (time.time(),),
+            ).fetchone() is not None
+        if has_expired:
+            with self.tx() as db:
+                self.expire(db)
 
     @staticmethod
     def _generate_session_ticket() -> str:
@@ -599,11 +633,14 @@ class Store(NoteRouting):
                 )
 
     def dashboard(self, instance):
-        with self.tx() as db:
-            self.expire(db)
+        self._expire_if_needed()
+        with self.readonly_tx() as db:
             last = db.execute("SELECT * FROM last_tool_calls WHERE instance=?", (instance,)).fetchone()
             return {
                 "activitySeq": db.execute("SELECT max(seq) FROM activity").fetchone()[0] or 0,
+                "totalToolCalls": db.execute(
+                    "SELECT COUNT(*) FROM activity WHERE action NOT IN ('policy.save','settings.set','approvals.decide','projects.add','projects.remove')"
+                ).fetchone()[0] or 0,
                 "activeCalls": [
                     {
                         "id": row["id"], "action": row["action"], "projectId": row["project"],
@@ -641,6 +678,23 @@ class Store(NoteRouting):
                         "SELECT * FROM policies WHERE cid IN (SELECT cid FROM current_links)"
                     )
                 ],
+                "recentActivities": [
+                    {
+                        "id": str(r["seq"]),
+                        "approvalId": r["aid"],
+                        "connectionId": r["cid"],
+                        "projectId": r["project"],
+                        "action": r["action"],
+                        "status": r["status"],
+                        "createdAt": stamp(r["created"]),
+                        "summary": r["summary"],
+                        "sessionPath": r["chat_path"],
+                    }
+                    for r in db.execute(
+                        "SELECT seq,aid,cid,project,action,status,created,summary,chat_path "
+                        "FROM activity ORDER BY seq DESC LIMIT 5"
+                    )
+                ],
                 "pendingCount": db.execute(
                     "SELECT count(*) FROM approvals WHERE status='pending'"
                 ).fetchone()[0],
@@ -649,8 +703,8 @@ class Store(NoteRouting):
     def approvals(self, cursor=None):
         bound = self.cursor_bound(cursor)
         items, size, last = [], 0, None
-        with self.tx() as db:
-            self.expire(db)
+        self._expire_if_needed()
+        with self.readonly_tx() as db:
             rows = db.execute(
                 """WITH recent AS (
                 SELECT rowid AS seq,id,cid,project,action,targets,diff,impact,created,expires,status,

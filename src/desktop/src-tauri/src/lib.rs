@@ -59,6 +59,9 @@ struct AppConfig {
     hotkey: String,
     paste_directly_into_gemini: bool,
     goal_mode_enabled: bool,
+    goal_background_uia: bool,
+    auto_allow_gemini_run_command: bool,
+    gemini_run_command_policy: String,
     auto_approve_all: bool,
     context_limit_tokens: i64,
     bridge_state_dir: String,
@@ -79,6 +82,9 @@ impl Default for AppConfig {
             hotkey: HOTKEY_STRING.into(),
             paste_directly_into_gemini: true,
             goal_mode_enabled: false,
+            goal_background_uia: false,
+            auto_allow_gemini_run_command: false,
+            gemini_run_command_policy: "ask".into(),
             auto_approve_all: false,
             context_limit_tokens: 256000,
             bridge_state_dir: String::new(),
@@ -211,6 +217,7 @@ fn parse_geometry(geom: &str) -> Option<(u32, u32, i32, i32)> {
 struct RuntimeState {
     config: Mutex<AppConfig>,
     bridge: Mutex<Option<Child>>,
+    uia_worker: Mutex<Option<Child>>,
     hotkey: Mutex<String>,
     hotkey_registered: AtomicBool,
     hotkey_fallback: AtomicBool,
@@ -223,6 +230,7 @@ impl RuntimeState {
         Self {
             config: Mutex::new(cfg),
             bridge: Mutex::new(None),
+            uia_worker: Mutex::new(None),
             hotkey: Mutex::new(initial_hotkey),
             hotkey_registered: AtomicBool::new(false),
             hotkey_fallback: AtomicBool::new(false),
@@ -236,6 +244,12 @@ impl RuntimeState {
 
     fn kill_bridge(&self) {
         if let Ok(mut guard) = self.bridge.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        if let Ok(mut guard) = self.uia_worker.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -414,6 +428,8 @@ mod win32 {
     #[link(name = "user32")]
     extern "system" {
         pub fn EnumWindows(lp_enum_func: EnumWindowsProc, l_param: LPARAM) -> BOOL;
+        pub fn EnumChildWindows(hwnd_parent: HWND, lp_enum_func: EnumWindowsProc, l_param: LPARAM) -> BOOL;
+        pub fn GetClassNameW(hwnd: HWND, lp_class_name: *mut u16, n_max_count: i32) -> i32;
         pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
         pub fn IsIconic(hwnd: HWND) -> BOOL;
         pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
@@ -421,13 +437,17 @@ mod win32 {
         pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
         pub fn GetForegroundWindow() -> HWND;
         pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+        pub fn GetFocus() -> HWND;
+        pub fn SetFocus(hwnd: HWND) -> HWND;
         pub fn ShowWindow(hwnd: HWND, cmd_show: i32) -> BOOL;
         pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
         pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
         pub fn OpenClipboard(hwnd: HWND) -> BOOL;
         pub fn EmptyClipboard() -> BOOL;
+        pub fn GetClipboardData(format: u32) -> HANDLE;
         pub fn SetClipboardData(format: u32, mem: HANDLE) -> HANDLE;
         pub fn CloseClipboard() -> BOOL;
+        pub fn GetLastInputInfo(info: *mut LASTINPUTINFO) -> BOOL;
         pub fn SendInput(count: u32, inputs: *const INPUT, size: i32) -> u32;
         pub fn GetAsyncKeyState(vk: i32) -> i16;
         pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
@@ -451,6 +471,13 @@ mod win32 {
         pub fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
         pub fn GetCurrentThreadId() -> u32;
         pub fn GetLastError() -> u32;
+        pub fn GetTickCount() -> u32;
+    }
+
+    #[repr(C)]
+    pub struct LASTINPUTINFO {
+        pub cb_size: u32,
+        pub dw_time: u32,
     }
 
     pub const SW_SHOW: i32 = 5;
@@ -466,6 +493,7 @@ mod win32 {
     pub const VK_ESCAPE: u16 = 0x1B;
     pub const VK_O: u16 = 0x4F;
     pub const VK_V: u16 = 0x56;
+    pub const VK_RETURN: u16 = 0x0D;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
     pub const INFINITE: u32 = 0xFFFF_FFFF;
     pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
@@ -646,22 +674,194 @@ fn send_key_chord(vks: &[u16]) -> bool {
 }
 
 #[cfg(windows)]
-fn paste_impl(text: &str, new_chat: bool, paste: bool) -> Result<String, String> {
+fn get_clipboard_text() -> Option<String> {
     use win32::*;
-    if !set_clipboard_text(text) {
-        return Err("写入系统剪贴板失败".into());
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let ptr = GlobalLock(handle) as *const u16;
+        if ptr.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let mut len = 0usize;
+        while len < 1_048_576 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let text = String::from_utf16_lossy(slice);
+        GlobalUnlock(handle);
+        CloseClipboard();
+        Some(text)
     }
+}
+
+#[cfg(windows)]
+fn user_idle_ms() -> u32 {
+    use win32::*;
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cb_size: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dw_time: 0,
+        };
+        if GetLastInputInfo(&mut info) == 0 {
+            return u32::MAX;
+        }
+        GetTickCount().wrapping_sub(info.dw_time)
+    }
+}
+
+#[cfg(windows)]
+fn try_uia_send_to_gemini(hwnd: win32::HWND, text: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const PS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$hwndVal = [IntPtr][Int64]$env:GB_HWND
+$msg = [string]$env:GB_TEXT
+if (-not $msg) { exit 2 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwndVal)
+if ($null -eq $root) { exit 3 }
+# 若当前存在安全的「休息一下」提醒弹窗，限定在弹窗容器内检查并点击确认
+$restRe = '休息一下|休息一会|休息一会儿|休息片刻|注意休息|稍微休息|聊了好一会儿|而不是真人|长时间.{0,6}(?:使用|对话)|take\s+a\s+break|time\s+for\s+a\s+break|step\s+away|been\s+chatting\s+for'
+$unsafeRe = '风险|权限|命令|敏感|允许|拒绝|删除|risk|permission|command|approve|deny|delete|security'
+$btnRe = '^(我知道了|知道了|继续|继续聊天|确定|好的|继续使用|关闭|Got it|Continue|OK|Okay|Dismiss|Keep going|Close)$'
+
+$condDlg = New-Object System.Windows.Automation.OrCondition(
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Pane)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Group))
+)
+$condText = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+$condBtnAll = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+
+$dlgs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condDlg)
+$dismissed = $false
+for ($d = $dlgs.Count - 1; $d -ge 0 -and -not $dismissed; $d--) {
+    $dlg = $dlgs.Item($d)
+    $locType = [string]$dlg.Current.LocalizedControlType
+    if ($dlg.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window -and $locType -notmatch 'dialog|对话框') {
+        continue
+    }
+    $dlgText = [string]$dlg.Current.Name
+    $txtNodes = $dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condText)
+    for ($i = 0; $i -lt $txtNodes.Count; $i++) {
+        $dlgText += ' ' + [string]$txtNodes.Item($i).Current.Name
+        if ($dlgText.Length -gt 650) { break }
+    }
+    if (-not $dlgText -or $dlgText.Length -gt 650) { continue }
+    if ($dlgText -notmatch $restRe -or $dlgText -match $unsafeRe) { continue }
+
+    $restBtns = $dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtnAll)
+    for ($i = $restBtns.Count - 1; $i -ge 0; $i--) {
+        $b = $restBtns.Item($i)
+        if (-not $b.Current.IsEnabled) { continue }
+        $bn = ([string]$b.Current.Name).Trim()
+        if ($bn -match $btnRe) {
+            $rip = $null
+            if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$rip)) {
+                $rip.Invoke()
+                Start-Sleep -Milliseconds 250
+                $dismissed = $true
+                break
+            }
+        }
+    }
+}
+$condEdit = New-Object System.Windows.Automation.OrCondition(
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))
+)
+$edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condEdit)
+$target = $null
+for ($i = $edits.Count - 1; $i -ge 0; $i--) {
+    $el = $edits.Item($i)
+    if (-not $el.Current.IsEnabled) { continue }
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        if (-not $vp.Current.IsReadOnly) { $target = $el; break }
+    }
+}
+if ($null -eq $target) { exit 4 }
+$vp = $null
+if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { exit 5 }
+$vp.SetValue($msg)
+Start-Sleep -Milliseconds 120
+$condBtn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+$sendBtn = $null
+for ($i = $btns.Count - 1; $i -ge 0; $i--) {
+    $b = $btns.Item($i)
+    if (-not $b.Current.IsEnabled) { continue }
+    $name = [string]$b.Current.Name
+    if ($name -match '发送|Send' -and $name -notmatch '允许|拒绝|风险|权限|命令|Allow|Deny|Delete') {
+        $sendBtn = $b; break
+    }
+}
+if ($null -eq $sendBtn) { exit 6 }
+$ip = $null
+if (-not $sendBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { exit 7 }
+$ip.Invoke()
+exit 0
+"#;
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", PS_SCRIPT])
+        .env("GB_HWND", (hwnd as isize).to_string())
+        .env("GB_TEXT", text)
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    matches!(out, Ok(s) if s.success())
+}
+
+#[cfg(windows)]
+fn paste_impl(
+    text: &str,
+    new_chat: bool,
+    paste: bool,
+    auto_send: bool,
+    require_idle: bool,
+    restore_prev: bool,
+    use_uia: bool,
+) -> Result<String, String> {
+    use win32::*;
     if !paste {
+        if !set_clipboard_text(text) {
+            return Err("写入系统剪贴板失败".into());
+        }
         return Ok("已复制到剪贴板".into());
     }
     let Some(hwnd) = find_gemini_window() else {
+        if !set_clipboard_text(text) {
+            return Err("写入系统剪贴板失败".into());
+        }
         return Ok("已复制到剪贴板（未检测到 Gemini 桌面端窗口）".into());
     };
+    // 方式 C（实验性）：开启后台无感续跑时，优先尝试 UIA 后台直接填入并点击发送（不抢焦点、不碰剪贴板）
+    if auto_send && use_uia && !new_chat && try_uia_send_to_gemini(hwnd, text) {
+        return Ok("已通过后台 UIA 发送给 Gemini".into());
+    }
+    // 方式 A：自动续跑时若用户正在操作键鼠则暂缓，避免打断当前工作
+    if auto_send && require_idle && user_idle_ms() < 5000 {
+        return Ok("暂缓自动发送（用户正在操作键鼠）".into());
+    }
+    let saved_clipboard = if auto_send { get_clipboard_text() } else { None };
+    if !set_clipboard_text(text) {
+        return Err("写入系统剪贴板失败".into());
+    }
+    let prev_hwnd = unsafe { GetForegroundWindow() };
     unsafe {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        if GetForegroundWindow() != hwnd {
+        if prev_hwnd != hwnd {
             SetForegroundWindow(hwnd);
             std::thread::sleep(Duration::from_millis(80));
         } else {
@@ -675,8 +875,26 @@ fn paste_impl(text: &str, new_chat: bool, paste: bool) -> Result<String, String>
     }
     send_key_chord(&[VK_SHIFT, VK_ESCAPE]);
     std::thread::sleep(Duration::from_millis(70));
-    if send_key_chord(&[VK_CONTROL, VK_V]) {
-        Ok(if new_chat {
+    let pasted = send_key_chord(&[VK_CONTROL, VK_V]);
+    if pasted && auto_send {
+        std::thread::sleep(Duration::from_millis(160));
+        send_key_chord(&[VK_RETURN]);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    // 方式 A：恢复原剪贴板内容并切回原前台窗口
+    if let Some(orig) = saved_clipboard {
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = set_clipboard_text(&orig);
+    }
+    if restore_prev && !prev_hwnd.is_null() && prev_hwnd != hwnd {
+        unsafe {
+            SetForegroundWindow(prev_hwnd);
+        }
+    }
+    if pasted {
+        Ok(if auto_send {
+            "已粘贴并发送给 Gemini".into()
+        } else if new_chat {
             "已新开对话并粘贴到 Gemini".into()
         } else {
             "已自动聚焦输入框并粘贴到 Gemini".into()
@@ -687,7 +905,15 @@ fn paste_impl(text: &str, new_chat: bool, paste: bool) -> Result<String, String>
 }
 
 #[cfg(not(windows))]
-fn paste_impl(_text: &str, _new_chat: bool, _paste: bool) -> Result<String, String> {
+fn paste_impl(
+    _text: &str,
+    _new_chat: bool,
+    _paste: bool,
+    _auto_send: bool,
+    _require_idle: bool,
+    _restore_prev: bool,
+    _use_uia: bool,
+) -> Result<String, String> {
     Err("当前平台不支持粘贴到 Gemini".into())
 }
 
@@ -762,7 +988,7 @@ fn trigger_paste_mention(app: &AppHandle) {
     let text = mention_prefix(&cfg.connector_name);
     let paste = cfg.paste_directly_into_gemini;
     std::thread::spawn(move || {
-        let _ = paste_impl(&text, false, paste);
+        let _ = paste_impl(&text, false, paste, false, false, false, false);
     });
 }
 
@@ -797,6 +1023,7 @@ fn show_main(app: &AppHandle) {
             unsafe {
                 win32::SetForegroundWindow(hwnd.0);
             }
+            focus_webview_child(hwnd.0 as isize);
         }
     }
 }
@@ -1052,25 +1279,171 @@ async fn bridge_request(
     fields: Option<Value>,
 ) -> Result<Value, String> {
     let mut obj = serde_json::Map::new();
-    obj.insert("v".into(), json!(1));
-    obj.insert("op".into(), json!(op));
     if let Some(Value::Object(map)) = fields {
         for (k, v) in map {
-            obj.insert(k, v);
+            if k != "v" && k != "op" {
+                obj.insert(k, v);
+            }
         }
     }
+    obj.insert("v".into(), json!(1));
+    obj.insert("op".into(), json!(op));
     let st = Arc::clone(state.inner());
+    let op_name = op.clone();
     let req = Value::Object(obj);
-    tauri::async_runtime::spawn_blocking(move || call_bridge(&st, &req))
-        .await
-        .map_err(|e| format!("后台桥接任务异常：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut data = call_bridge(&st, &req)?;
+        // 桌面端仅展示最近 5 条活动摘要，不展示完整 log；在后台线程裁掉巨型 log 字段避免阻塞 WebView2 主线程 IPC/JSON 解析
+        if op_name == "activity.list" {
+            if let Some(items) = data.get_mut("items").and_then(|v| v.as_array_mut()) {
+                items.truncate(10);
+                for item in items.iter_mut() {
+                    if let Some(map) = item.as_object_mut() {
+                        map.remove("log");
+                    }
+                }
+            }
+        }
+        Ok(data)
+    })
+    .await
+    .map_err(|e| format!("后台桥接任务异常：{e}"))?
 }
 
 #[tauri::command]
-async fn paste_to_gemini(text: String, new_chat: bool, paste: bool) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || paste_impl(&text, new_chat, paste))
+async fn paste_to_gemini(
+    text: String,
+    new_chat: bool,
+    paste: bool,
+    auto_send: Option<bool>,
+    require_idle: Option<bool>,
+    restore_prev: Option<bool>,
+    use_uia: Option<bool>,
+) -> Result<String, String> {
+    let send = auto_send.unwrap_or(false);
+    let idle = require_idle.unwrap_or(false);
+    let restore = restore_prev.unwrap_or(false);
+    let uia = use_uia.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || paste_impl(&text, new_chat, paste, send, idle, restore, uia))
         .await
         .map_err(|e| format!("粘贴任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn auto_allow_gemini_run_command(
+    state: State<'_, Arc<RuntimeState>>,
+    decision: Option<String>,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let mode = decision.unwrap_or_else(|| "allow".into()).to_lowercase();
+        if mode != "allow" && mode != "deny" {
+            return Ok(false);
+        }
+        let st = Arc::clone(state.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            let Some(hwnd) = find_gemini_window() else {
+                return Ok(false);
+            };
+            const PS_WORKER: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$condText = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+$condBtn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $clicked = $false
+    try {
+        $parts = $line.Split('|')
+        if ($parts.Length -eq 2) {
+            $h = [Int64]$parts[0]
+            $m = $parts[1]
+            $pattern = if ($m -eq 'deny') { '^(拒绝|Deny)$' } else { '^(允许|Allow)$' }
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
+            if ($null -ne $root) {
+                $texts = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condText)
+                $hasRunCmd = $false
+                for ($i = $texts.Count - 1; $i -ge 0; $i--) {
+                    $t = ([string]$texts.Item($i).Current.Name).Trim()
+                    if ($t -match '^(运行命令|Run command)$') { $hasRunCmd = $true; break }
+                }
+                if ($hasRunCmd) {
+                    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+                    for ($i = $btns.Count - 1; $i -ge 0; $i--) {
+                        $b = $btns.Item($i)
+                        if (-not $b.Current.IsEnabled) { continue }
+                        $n = ([string]$b.Current.Name).Trim()
+                        if ($n -match $pattern) {
+                            $ip = $null
+                            if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
+                                $ip.Invoke()
+                                $clicked = $true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch {}
+    [Console]::Out.WriteLine($(if ($clicked) { '1' } else { '0' }))
+    [Console]::Out.Flush()
+}
+"#;
+            let mut guard = st.uia_worker.lock().map_err(|_| "UIA 状态锁异常".to_string())?;
+            if guard.is_none() {
+                let child = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", PS_WORKER])
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("启动 UIA 检测进程失败：{e}"))?;
+                *guard = Some(child);
+            }
+            let req_line = format!("{}|{}\n", hwnd as isize, mode);
+            let res = (|| -> std::io::Result<bool> {
+                let child = guard.as_mut().expect("uia worker exists");
+                let stdin = child.stdin.as_mut().ok_or_else(|| std::io::Error::other("no stdin"))?;
+                stdin.write_all(req_line.as_bytes())?;
+                stdin.flush()?;
+                let stdout = child.stdout.as_mut().ok_or_else(|| std::io::Error::other("no stdout"))?;
+                let mut buf = Vec::with_capacity(8);
+                let mut byte = [0u8; 1];
+                loop {
+                    let n = stdout.read(&mut byte)?;
+                    if n == 0 {
+                        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
+                    }
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                    if buf.len() < 16 {
+                        buf.push(byte[0]);
+                    }
+                }
+                Ok(String::from_utf8_lossy(&buf).trim() == "1")
+            })();
+            match res {
+                Ok(clicked) => Ok(clicked),
+                Err(_) => {
+                    if let Some(mut c) = guard.take() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    Ok(false)
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("检测任务异常：{e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, decision);
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -1098,26 +1471,54 @@ fn open_external(target: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = if t.starts_with("http://") || t.starts_with("https://") {
-            if t.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')) {
+        if t.starts_with("http://") || t.starts_with("https://") {
+            let after_scheme = t.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+            let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            if host.is_empty()
+                || t.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '\\'))
+            {
                 return Err("网址包含非法字符".into());
             }
-            let mut c = Command::new("rundll32.exe");
-            c.args(["url.dll,FileProtocolHandler", t]);
-            c
-        } else {
-            if t.starts_with("\\\\") || t.starts_with("//") {
-                return Err("不支持打开网络路径".into());
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "shell32")]
+            extern "system" {
+                fn ShellExecuteW(
+                    hwnd: *mut core::ffi::c_void,
+                    op: *const u16,
+                    file: *const u16,
+                    params: *const u16,
+                    dir: *const u16,
+                    show_cmd: i32,
+                ) -> isize;
             }
-            let p = Path::new(t);
-            if !p.is_dir() {
-                return Err("仅支持打开已存在的本地目录".into());
+            let op_w: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+            let url_w: Vec<u16> = OsStr::new(t).encode_wide().chain(Some(0)).collect();
+            let ret = unsafe {
+                ShellExecuteW(
+                    core::ptr::null_mut(),
+                    op_w.as_ptr(),
+                    url_w.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    5,
+                )
+            };
+            if ret <= 32 {
+                return Err(format!("打开网址失败（错误码 {ret}）"));
             }
-            let mut c = Command::new("explorer.exe");
-            c.arg(p);
-            c
-        };
+            return Ok(());
+        }
+        if t.starts_with("\\\\") || t.starts_with("//") {
+            return Err("不支持打开网络路径".into());
+        }
+        let p = Path::new(t);
+        if !p.is_dir() {
+            return Err("仅支持打开已存在的本地目录".into());
+        }
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("explorer.exe");
+        cmd.arg(p);
         cmd.creation_flags(0x08000000);
         cmd.spawn().map_err(|e| format!("打开失败：{e}"))?;
         Ok(())
@@ -1274,11 +1675,76 @@ fn perform_window_drag(hwnd_value: isize) {
     use win32::*;
     unsafe {
         let hwnd = hwnd_value as HWND;
+        if GetForegroundWindow() != hwnd {
+            let _ = SetForegroundWindow(hwnd);
+        }
         let mut pt = POINT { x: 0, y: 0 };
         let _ = GetCursorPos(&mut pt);
         let lparam = (((pt.y as u16) as isize) << 16) | ((pt.x as u16) as isize);
         let _ = ReleaseCapture();
         let _ = PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_webview_child_cb(hwnd: win32::HWND, lparam: win32::LPARAM) -> win32::BOOL {
+    let target = &mut *(lparam as *mut (usize, usize));
+    let mut buf = [0u16; 64];
+    let n = win32::GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0 {
+        let cls = String::from_utf16_lossy(&buf[..n as usize]);
+        if cls == "Chrome_RenderWidgetHostHWND" {
+            target.0 = hwnd as usize;
+            return 0;
+        }
+        if target.1 == 0 && (cls == "Chrome_WidgetWin_1" || cls == "Chrome_WidgetWin_0") {
+            target.1 = hwnd as usize;
+        }
+    }
+    1
+}
+
+/// 将 Win32 输入焦点精确落到 WebView2 内部渲染子窗口（Chrome_RenderWidgetHostHWND）。
+/// 必须在主 UI 线程调用，且仅在顶层窗口确实处于前台且当前焦点不在该子窗口时触发。
+#[cfg(windows)]
+fn focus_webview_child(parent_hwnd: isize) {
+    use win32::*;
+    unsafe {
+        let parent = parent_hwnd as HWND;
+        if parent.is_null() || GetForegroundWindow() != parent {
+            return;
+        }
+        let mut found: (usize, usize) = (0, 0);
+        let _ = EnumChildWindows(parent, Some(enum_webview_child_cb), &mut found as *mut _ as LPARAM);
+        let target = if found.0 != 0 {
+            found.0 as HWND
+        } else if found.1 != 0 {
+            found.1 as HWND
+        } else {
+            return;
+        };
+        if GetFocus() != target {
+            let _ = SetFocus(target);
+        }
+    }
+}
+
+/// 仅在当前窗口未处于前台时将其切到前台，并把焦点落到 WebView2 渲染子窗口。
+#[tauri::command]
+fn ensure_window_foreground(window: tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd_val = hwnd.0 as isize;
+        let app = window.app_handle().clone();
+        let _ = app.run_on_main_thread(move || {
+            unsafe {
+                let h = hwnd_val as win32::HWND;
+                if win32::GetForegroundWindow() != h {
+                    let _ = win32::SetForegroundWindow(h);
+                }
+            }
+            focus_webview_child(hwnd_val);
+        });
     }
 }
 
@@ -1334,6 +1800,7 @@ pub fn run() {
             save_config,
             bridge_request,
             paste_to_gemini,
+            auto_allow_gemini_run_command,
             copy_clipboard,
             open_external,
             pick_folder,
@@ -1344,6 +1811,7 @@ pub fn run() {
             notify_now,
             quit_app,
             start_window_drag,
+            ensure_window_foreground,
             tray_menu_action
         ])
         .setup(move |app| {
@@ -1361,10 +1829,23 @@ pub fn run() {
                     let _ = win.set_focus();
                 }
 
+                // 窗口激活时把 Win32 焦点落到 WebView2 渲染子窗口（修复 Win+Tab 任务视图点击切窗后只有悬停无焦点）；
                 // 关闭窗口 → 保存几何并最小化到托盘
                 let handle_ev = handle.clone();
-                win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                win.on_window_event(move |event| match event {
+                    WindowEvent::Focused(true) => {
+                        #[cfg(windows)]
+                        if let Some(w) = handle_ev.get_webview_window("main") {
+                            if let Ok(hwnd) = w.hwnd() {
+                                let parent = hwnd.0 as win32::HWND;
+                                // 仅当焦点确实滞留在外层宿主窗口上时才转发给 WebView2（不抢内部输入框焦点、不延迟重入）
+                                if unsafe { win32::GetFocus() } == parent {
+                                    focus_webview_child(hwnd.0 as isize);
+                                }
+                            }
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         save_window_geometry(&handle_ev);
                         if let Some(w) = handle_ev.get_webview_window("main") {
@@ -1379,6 +1860,7 @@ pub fn run() {
                             );
                         }
                     }
+                    _ => {}
                 });
             }
 

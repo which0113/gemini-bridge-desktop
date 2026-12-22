@@ -22,6 +22,7 @@
   --ink-muted: #636368;
 
   --cobalt: #007aff;
+  --cobalt-fill: #0071ec;
   --cobalt-hover: #0062ce;
   --cobalt-ink: #ffffff;
   --cobalt-soft: #e5f1ff;
@@ -75,7 +76,8 @@
     --ink-muted: #98989d;
 
     --cobalt: #0a84ff;
-    --cobalt-hover: #3f9eff;
+    --cobalt-fill: #0974df;
+    --cobalt-hover: #0063cc;
     --cobalt-ink: #ffffff;
     --cobalt-soft: #102a44;
     --cobalt-soft-ink: #4da3ff;
@@ -85,7 +87,7 @@
     --warn: #ff9f0a;
     --warn-soft: #3a2a10;
     --warn-dot: #ff9f0a;
-    --danger: #ff453a;
+    --danger: #ff6961;
     --danger-soft: #3b1b1b;
 
     --diff-add-bg: rgba(50, 215, 75, 0.13);
@@ -119,7 +121,8 @@
   --ink-muted: #98989d;
 
   --cobalt: #0a84ff;
-  --cobalt-hover: #3f9eff;
+  --cobalt-fill: #0974df;
+  --cobalt-hover: #0063cc;
   --cobalt-ink: #ffffff;
   --cobalt-soft: #102a44;
   --cobalt-soft-ink: #4da3ff;
@@ -129,7 +132,7 @@
   --warn: #ff9f0a;
   --warn-soft: #3a2a10;
   --warn-dot: #ff9f0a;
-  --danger: #ff453a;
+  --danger: #ff6961;
   --danger-soft: #3b1b1b;
 
   --diff-add-bg: rgba(50, 215, 75, 0.13);
@@ -146,11 +149,13 @@
 }
 
 /* iOS continuous-curvature (squircle) corners across nested extension rings */
-.desktop-bar, .desktop-seg, .desktop-seg-btn, .desktop-btn, .desktop-input,
-.desktop-chip-btn, .desktop-endpoint, .tabbar, .tab-btn, .pending-callout,
-.banner, .toast, .card, .approval-card, .project-card, .activity-item,
-.policy-row, .diff-box, .btn, .seg, .seg-btn, .status-chip, .circle-btn {
-  corner-shape: squircle;
+@supports (corner-shape: squircle) {
+  .desktop-bar, .desktop-seg, .desktop-seg-btn, .desktop-btn, .desktop-input,
+  .desktop-chip-btn, .desktop-endpoint, .tabbar, .tab-btn, .pending-callout,
+  .banner, .toast, .card, .approval-card, .project-card, .activity-item,
+  .policy-row, .diff-box, .btn, .seg, .seg-btn, .status-chip, .circle-btn {
+    corner-shape: squircle;
+  }
 }
 
 :root[data-theme="light"] {
@@ -177,7 +182,7 @@ body {
   background-repeat: no-repeat;
   background-attachment: fixed;
   color: var(--ink);
-  font: 13px/1.55 var(--font-ui);
+  font: 0.8125rem/1.55 var(--font-ui);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -324,7 +329,7 @@ button:disabled {
 
 .preview-tag {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--cobalt-soft-ink);
   background: var(--cobalt-soft);
@@ -425,9 +430,9 @@ button:disabled {
   height: 16px;
   padding: 0 5px;
   border-radius: var(--radius-pill);
-  background: var(--cobalt);
+  background: var(--cobalt-fill);
   color: var(--cobalt-ink);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
 }
@@ -1045,15 +1050,15 @@ button:disabled {
 }
 
 .btn-primary {
-  background: linear-gradient(180deg, #4b80ff 0%, #3164e3 100%);
+  background: var(--cobalt-fill);
   border-color: transparent;
   color: var(--cobalt-ink);
   font-weight: 560;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 12px -4px rgba(51, 103, 232, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 12px -4px rgba(0, 113, 236, 0.35);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #5a8bff 0%, #3d70f0 100%);
+  background: var(--cobalt-hover);
 }
 
 .btn-danger {
@@ -1068,7 +1073,7 @@ button:disabled {
 }
 
 .btn-danger-solid {
-  background: linear-gradient(180deg, #e5493f 0%, #c92d23 100%);
+  background: linear-gradient(180deg, #c62828 0%, #b71c1c 100%);
   border-color: transparent;
   color: #ffffff;
   font-weight: 560;
@@ -1547,9 +1552,10 @@ button:disabled {
 }
 
 .toast[data-tone="error"] {
-  background: var(--danger);
-  border-color: transparent;
-  color: #ffffff;
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  color: var(--danger);
+  pointer-events: auto;
 }
 
 .toast[hidden] {
@@ -1561,6 +1567,26 @@ button:disabled {
     scroll-behavior: auto !important;
     transition: none !important;
     animation: none !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: #8e8e93;
+    --border-strong: #636366;
+    --ink-secondary: #2c2c2e;
+    --ink-muted: #48484a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --border: #636366;
+      --border-strong: #8e8e93;
+      --ink-secondary: #e5e5ea;
+      --ink-muted: #c7c7cc;
+    }
+  }
+  :focus-visible {
+    outline-width: 3px;
   }
 }
 
@@ -1781,7 +1807,7 @@ button:disabled {
   font-weight: 560;
 }
 .split-opt-hint {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-muted);
 }
 .split-opt-check {
@@ -1911,7 +1937,7 @@ button:disabled {
   border-radius: var(--radius-pill);
   background: var(--warn-soft);
   color: var(--warn);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -2014,7 +2040,7 @@ button:disabled {
 }
 
 .desktop-btn.primary {
-  background: var(--cobalt);
+  background: var(--cobalt-fill);
   color: var(--cobalt-ink);
   border-color: transparent;
 }
@@ -2043,12 +2069,16 @@ button:disabled {
 }
 
 .desktop-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
   border: 1px solid var(--border);
   background: var(--surface-elevated);
   color: var(--ink-secondary);
   border-radius: var(--radius-pill);
-  padding: 4px 10px;
-  font-size: 11.5px;
+  padding: 4px 11px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 
@@ -2080,13 +2110,16 @@ button:disabled {
 }
 
 .desktop-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
   border: 0;
   background: transparent;
   color: var(--ink-secondary);
   border-radius: var(--radius-pill);
-  padding: 3px 10px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  padding: 3px 11px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -2414,5 +2447,19 @@ button:disabled {
   .pending-callout {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .topbar,
+  .save-bar {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .topbar {
+    background: var(--canvas) !important;
+  }
+  .save-bar {
+    background: var(--surface) !important;
   }
 }
