@@ -5,7 +5,6 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Annotated
 
 from .settings import goal_mode_enabled, read_json, write_json
 
@@ -207,7 +206,6 @@ def goal_anchor_snippet(directory: str | Path) -> dict | None:
 def register_goals(ctx) -> None:
     """Register Goal mode MCP tools on the PluginContext."""
     from mcp.types import ToolAnnotations
-    from pydantic import Field
     from .permission_scope import Scope
 
     mcp = ctx.mcp
@@ -219,9 +217,9 @@ def register_goals(ctx) -> None:
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
     def goal_start(
-        objective: Annotated[str, Field(min_length=1, max_length=1000)],
+        objective: str,
         acceptance_criteria: str = "",
-        max_turns: Annotated[int, Field(ge=1, le=50)] = DEFAULT_MAX_TURNS,
+        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> dict:
         """Start a persistent /goal task with objective, newline-separated acceptance criteria, and max auto-continue turns."""
         return start_goal(state, objective, criteria=acceptance_criteria, max_turns=max_turns)
