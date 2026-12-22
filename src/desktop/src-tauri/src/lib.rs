@@ -348,6 +348,13 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    pub struct POINT {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct RECT {
         pub left: i32,
         pub top: i32,
@@ -404,6 +411,7 @@ mod win32 {
         pub fn GetAsyncKeyState(vk: i32) -> i16;
         pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
         pub fn ReleaseCapture() -> BOOL;
+        pub fn GetCursorPos(point: *mut POINT) -> BOOL;
         pub fn SendMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: LPARAM) -> isize;
     }
 
@@ -420,6 +428,7 @@ mod win32 {
         pub fn CreateEventW(attrs: *mut c_void, manual_reset: BOOL, initial_state: BOOL, name: *const u16) -> HANDLE;
         pub fn SetEvent(event: HANDLE) -> BOOL;
         pub fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+        pub fn GetCurrentThreadId() -> u32;
         pub fn GetLastError() -> u32;
     }
 
@@ -793,24 +802,44 @@ fn monitor_work_area(app: &AppHandle, x: i32, y: i32) -> (i32, i32, i32, i32) {
     (0, 0, 1280, 720)
 }
 
-fn show_tray_menu(app: &AppHandle, cursor_x: f64, cursor_y: f64) {
+fn show_tray_menu(app: &AppHandle, rect: tauri::Rect, cursor_x: f64, cursor_y: f64) {
     let Some(menu) = app.get_webview_window("tray-menu") else {
         return;
     };
     let (win_w, win_h) = menu
         .outer_size()
         .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((248, 216));
-    let cx = cursor_x.round() as i32;
-    let cy = cursor_y.round() as i32;
-    let (wa_x, wa_y, wa_w, wa_h) = monitor_work_area(app, cx, cy);
-    let margin = 6;
-    let mut x = cx + 12 - win_w;
-    let mut y = if cy > wa_y + wa_h / 2 {
-        cy - win_h - 8
+        .unwrap_or((216, 203));
+    let scale = menu.scale_factor().unwrap_or(1.0);
+    let pad = (14.0 * scale).round() as i32;
+    let icon_pos = rect.position.to_physical::<i32>(scale);
+    let icon_size = rect.size.to_physical::<u32>(scale);
+    // 托盘图标矩形缺失时退回到光标附近
+    let (ix, iy, iw, ih) = if icon_size.width > 1 && icon_size.height > 1 {
+        (
+            icon_pos.x as f64,
+            icon_pos.y as f64,
+            icon_size.width as f64,
+            icon_size.height as f64,
+        )
     } else {
-        cy + 8
+        (cursor_x - 12.0, cursor_y - 24.0, 24.0, 24.0)
     };
+    let center_y = iy + ih / 2.0;
+    let (wa_x, wa_y, wa_w, wa_h) = monitor_work_area(app, (ix + iw) as i32, center_y as i32);
+    let margin = 4;
+    let card_w = win_w - pad * 2;
+    let card_h = win_h - pad * 2;
+    // 以图标为锚点：菜单右边缘对齐图标右侧，任务栏在下方时菜单出现在图标上方
+    let above = center_y > wa_y as f64 + wa_h as f64 / 2.0;
+    let card_x = ((ix + iw) as i32 - card_w).max(wa_x + margin);
+    let card_y = if above {
+        (iy as i32 - 8 - card_h).max(wa_y + margin)
+    } else {
+        ((iy + ih) as i32 + 8).min(wa_y + wa_h - card_h - margin)
+    };
+    let mut x = card_x - pad;
+    let mut y = card_y - pad;
     x = x
         .max(wa_x + margin)
         .min((wa_x + wa_w - win_w - margin).max(wa_x + margin));
@@ -1191,18 +1220,36 @@ fn tray_menu_action(app: AppHandle, action: String) {
     }
 }
 
-/// 标题栏原生拖动：直接向主窗口发送 WM_NCLBUTTONDOWN(HTCAPTION)，
-/// 不依赖 tao 的 dragging 标记（避免透明效果开启时只第一次能拖动的问题）。
+#[cfg(windows)]
+fn perform_window_drag(hwnd_value: isize) {
+    use win32::*;
+    unsafe {
+        let hwnd = hwnd_value as HWND;
+        let mut pt = POINT { x: 0, y: 0 };
+        let _ = GetCursorPos(&mut pt);
+        let lparam = (((pt.y as u16) as isize) << 16) | ((pt.x as u16) as isize);
+        let _ = ReleaseCapture();
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+    }
+}
+
+/// 标题栏原生拖动：直接向主窗口发送带光标坐标的 WM_NCLBUTTONDOWN(HTCAPTION)，
+/// 不依赖 tao 的 dragging 标记，窗口随鼠标实时移动。
 #[tauri::command]
 fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(windows)]
     {
         use win32::*;
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-        // 同步命令默认运行在主线程：直接进入原生窗口拖动循环
-        unsafe {
-            ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        let hwnd_value = hwnd as isize;
+        let target_thread = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+        let current_thread = unsafe { GetCurrentThreadId() };
+        if target_thread == current_thread {
+            perform_window_drag(hwnd_value);
+        } else {
+            let app = window.app_handle().clone();
+            app.run_on_main_thread(move || perform_window_drag(hwnd_value))
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -1331,9 +1378,10 @@ pub fn run() {
                         button: MouseButton::Right,
                         button_state: MouseButtonState::Up,
                         position,
+                        rect,
                         ..
                     } => {
-                        show_tray_menu(tray.app_handle(), position.x, position.y);
+                        show_tray_menu(tray.app_handle(), rect, position.x, position.y);
                     }
                     _ => {}
                 });

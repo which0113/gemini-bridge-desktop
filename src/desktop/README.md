@@ -56,7 +56,7 @@ npm run build:debug        仅构建 debug 可执行文件
 产物：
 
 - 可执行文件：`src-tauri/target/release/gemini-bridge-desktop.exe`
-- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.2_x64-setup.exe`
+- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.3_x64-setup.exe`
 
 运行与调试（仓库根目录）：
 
@@ -69,12 +69,12 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 ## 运行时行为
 
 - **窗口**：默认 880×600，最小 760×540；`decorations: false` + 自绘 44px 标题栏，`shadow: true` 保留系统阴影，并通过 DWM `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND` 保留 Windows 11 圆角。
-- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；右侧最小化 / 最大化（还原）/ 关闭；空白区域按住并移动超过 4px 才触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在主线程执行 `ReleaseCapture()` + `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`，不依赖 tao 的 `startDragging` 状态标记（修复开启系统透明效果时只有第一次能拖动的问题）。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
+- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；右侧最小化 / 最大化（还原）/ 关闭；空白区域按住并移动超过 4px 才触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在窗口线程执行 `ReleaseCapture()` + `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION, 光标坐标 lParam)`，不依赖 tao 的 `startDragging` 状态标记（修复透明效果下只第一次能拖动的问题，并保证窗口实时跟随鼠标）。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
 - **侧栏**：五个页面；不显示 Logo 与品牌名称；连接状态固定在侧栏底部（图标栏模式下仅显示状态圆点）。
 - **配置**：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`（字段与默认值见根目录 README）。
 - **启动参数**：`--minimized` 隐藏主窗口、仅驻留托盘；正常启动显示主窗口。
 - **单实例**：命名互斥锁 `Local\GeminiBridgeDesktopTauriMutex` + 命名唤醒事件 `Local\GeminiBridgeDesktopWakeEvent`；第二个实例只发信号，由第一个实例在主线程通过 Tauri API 恢复/显示窗口（仅在真正最小化时 unminimize，保留最大化状态，避免窗口状态不同步导致按钮失效）。
-- **系统托盘**：左键切换窗口显隐；右键弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、固定宽 212px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
+- **系统托盘**：左键切换窗口显隐；右键在托盘图标位置弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、固定宽 188px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
 - **全局热键**：默认 `Alt+Shift+G`；设置页可录制修改并按配置注册，注册失败时保留原热键；默认热键被占用时自动回退 `Alt+Shift+F9`；`GB_HOTKEY` 环境变量可锁定热键。
 - **关闭与几何**：关闭窗口时保存窗口几何（`WxH+X+Y`，物理像素）并隐藏到托盘；下次启动恢复并钳制到最小尺寸；托盘「退出」或设置页「退出应用」才真正退出并清理辅助进程。
 - **粘贴到 Gemini**：写入剪贴板并唤起 Gemini 输入框（Shift+Esc / Ctrl+Shift+O / Ctrl+V）；设置项「自动粘贴到 Gemini」关闭时仅写入剪贴板。
@@ -95,7 +95,8 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **记忆列表**：操作顺序为 注入 / 新对话 / 编辑 / 删除，删除按钮标红；「压缩存档」按钮发送 `/compact` 指令。
 - **首页活动**：刷新按钮位于「最近活动」标题行右侧；刷新时卡片内显示 spinner「正在刷新活动…」，成功后不弹提示；说明小字放在活动卡片底部脚注；审批页空状态说明小字同样放在卡片底部脚注。
 - **按钮排版**：按钮采用 1.5 行高与 `height: auto` + `min-height`，放大字体/缩放时高度自动撑开，避免中文文字底部被裁切。
-- **托盘菜单**：右键托盘图标时由 Rust 计算光标所在显示器工作区，靠近托盘弹出 248×216 透明窗口（内部菜单 212px 宽），四角 20px 连续曲率；点击项调用 `tray_menu_action` 隐藏菜单并执行显示主页面 / 记忆管理 / 设置 / 退出。
+- **托盘菜单**：右键托盘图标时由 Rust 以图标矩形为锚点（而非光标）计算弹出位置，靠近托盘弹出 216×203 透明窗口（内部菜单 188px 宽），四角 20px 连续曲率；点击项调用 `tray_menu_action` 隐藏菜单并执行显示主页面 / 记忆管理 / 设置 / 退出。
+- **页面切换**：切换 tab 使用 0.18s 轻量透明度过渡（无位移）；进入设置页仅在系统状态变化时刷新，进入记忆页不重复渲染列表；`initSegs` 批量测量所有分段滑块再一次写入，减少布局抖动与卡顿。
 - **提示条**：固定在窗口顶部相对整个软件居中，只保留文字与语义色；自解释操作不弹提示；错误使用内联状态卡或错误条。
 
 ## 键盘与可访问性
@@ -115,7 +116,7 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - 权限：完全自动审批联动关闭、策略保存与失败回滚、项目切换持久化。
 - 粘贴与热键：`@<连接器名> ` 前缀、自动粘贴开关、剪贴板、热键回退。
 - 圆角：10/14/20/28px 四档、卡片 20px / 按钮 14px / 主面板 20px，`corner-shape: squircle` 连续曲率。
-- 托盘/窗口：自定义托盘菜单四项文案与 212px 宽度、亮暗主题跟随、动作回调与 Esc 关闭、关闭到托盘、窗口几何保存与恢复、单实例唤前台、通知、异步目录选择。
+- 托盘/窗口：自定义托盘菜单四项文案与 188px 宽度、亮暗主题跟随、动作回调与 Esc 关闭、关闭到托盘、窗口几何保存与恢复、单实例唤前台、通知、异步目录选择。
 - 响应式：760×540 至 1280+ 宽度无横向溢出，图标栏模式与弹窗限高滚动。
 
 ## 常见问题

@@ -251,8 +251,8 @@ input[type="range"].slider:focus-visible {
 .scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 3px solid var(--bg); }
 .scroll::-webkit-scrollbar-track { background: transparent; }
 .page { max-width: 100%; }
-.page.page-enter { animation: pageIn 0.28s var(--ease); }
-@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.page.page-enter { animation: pageIn 0.18s ease-out; }
+@keyframes pageIn { from { opacity: 0.45; } to { opacity: 1; } }
 
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
 .page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.3px; margin: 0; line-height: 1.35; }
@@ -575,13 +575,13 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 .settings-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 14px; flex-wrap: wrap; }
 
 /* ---------- Tray menu window (iOS-style popup) ---------- */
-body.tray-window { display: block; background: transparent; padding: 18px; overflow: hidden; }
+body.tray-window { display: block; background: transparent; padding: 14px; overflow: hidden; }
 .tray-menu {
   width: 100%; padding: 6px;
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--divider); border-radius: var(--r-md);
   corner-shape: squircle;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 .tray-item {
   display: flex; align-items: center; gap: 10px;

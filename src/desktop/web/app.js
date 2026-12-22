@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.2', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.3', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -211,16 +211,31 @@ function positionSegThumb(seg, instant = false) {
 }
 
 function initSegs(root = document) {
-  root.querySelectorAll('.seg').forEach((seg) => {
-    if (!seg.querySelector(':scope > .seg-thumb')) {
-      const thumb = document.createElement('span');
+  const segs = [...root.querySelectorAll('.seg')];
+  const pending = [];
+  segs.forEach((seg) => {
+    let thumb = seg.querySelector(':scope > .seg-thumb');
+    if (!thumb) {
+      thumb = document.createElement('span');
       thumb.className = 'seg-thumb';
       thumb.setAttribute('aria-hidden', 'true');
       seg.prepend(thumb);
     }
-    // 首次定位不播放滑动动画（只在实际点击切换时滑动）
-    positionSegThumb(seg, true);
+    const btn = seg.querySelector('button.selected');
+    if (!btn) { thumb.classList.remove('ready'); return; }
+    pending.push([thumb, btn]);
   });
+  if (!pending.length) return;
+  // 批量读取几何再一次写入，避免每个分段控件都触发同步重排
+  const dims = pending.map(([, btn]) => [btn.offsetWidth, btn.offsetLeft]);
+  pending.forEach(([thumb], i) => {
+    thumb.style.transition = 'none';
+    thumb.style.width = dims[i][0] + 'px';
+    thumb.style.transform = `translateX(${dims[i][1]}px)`;
+    thumb.classList.add('ready');
+  });
+  void pending[0][0].offsetWidth;
+  pending.forEach(([thumb]) => { thumb.style.transition = ''; });
 }
 
 function positionNavThumb(nav, instant = false) {
@@ -993,10 +1008,13 @@ function go(page) {
   if (changed && scrollEl) scrollEl.scrollTop = 0;
   renderPage(true, changed);
   if (page === 'memory') {
-    loadMemory(state.memory.loaded).then(() => { if (state.page === 'memory') renderMemoryList(); });
+    // 已有数据时后台静默刷新，保留旧列表；loadMemory 内部负责完成后的列表渲染
+    loadMemory(state.memory.loaded);
   }
   if (page === 'settings') {
-    refreshSystemStatus().then(() => { if (state.page === 'settings') { state.pageSig = ''; renderPage(true); } });
+    refreshSystemStatus().then(() => {
+      if (state.page === 'settings' && pageSignature() !== state.pageSig) renderPage(false);
+    });
   }
 }
 
