@@ -25,7 +25,7 @@ desktop/
 ├── README.md                   本文件
 ├── web/
 │   ├── index.html              页面骨架（自定义标题栏、侧栏、主面板、对话框、提示条）
-│   ├── tray-menu.html          自定义托盘菜单窗口（透明无边框、188px 内容宽）
+│   ├── tray-menu.html          自定义托盘菜单窗口（透明无边框、窗口宽 172px）
 │   ├── tray-menu.js            托盘菜单主题跟随、键盘导航与 tray_menu_action 调用
 │   ├── styles.css              Apple HIG 语义色板（浅/深/自动）、布局、控件、动效与无障碍样式
 │   └── app.js                  状态管理、Tauri 调用、五页渲染、轮询、事件与快捷键
@@ -58,7 +58,7 @@ npm run build:debug        仅构建 debug 可执行文件
 产物：
 
 - 可执行文件：`src-tauri/target/release/gemini-bridge-desktop.exe`
-- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.3_x64-setup.exe`
+- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.6_x64-setup.exe`
 
 运行与调试（仓库根目录）：
 
@@ -71,12 +71,12 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 ## 运行时行为
 
 - **窗口**：默认 880×600，最小 760×540；`decorations: false` + 自绘 44px 标题栏，`shadow: true` 保留系统阴影，并通过 DWM `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND` 保留 Windows 11 圆角。
-- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；右侧最小化 / 最大化（还原）/ 关闭；空白区域按住并移动超过 4px 才触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在窗口线程执行 `ReleaseCapture()` + `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION, 光标坐标 lParam)`，不依赖 tao 的 `startDragging` 状态标记（修复透明效果下只第一次能拖动的问题，并保证窗口实时跟随鼠标）。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
+- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；底部带 1px 分隔描边；右侧最小化 / 最大化（还原）/ 关闭；空白区域按下有位移即触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在窗口线程执行 `ReleaseCapture()` + 非阻塞 `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION, 光标坐标 lParam)`。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
 - **侧栏**：五个页面；不显示 Logo 与品牌名称；连接状态固定在侧栏底部（图标栏模式下仅显示状态圆点）。
 - **配置**：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`（字段与默认值见根目录 README）。
 - **启动参数**：`--minimized` 隐藏主窗口、仅驻留托盘；正常启动显示主窗口。
 - **单实例**：命名互斥锁 `Local\GeminiBridgeDesktopTauriMutex` + 命名唤醒事件 `Local\GeminiBridgeDesktopWakeEvent`；第二个实例只发信号，由第一个实例在主线程通过 Tauri API 恢复/显示窗口（仅在真正最小化时 unminimize，保留最大化状态，避免窗口状态不同步导致按钮失效）。
-- **系统托盘**：左键切换窗口显隐；右键在托盘图标位置弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、固定宽 188px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
+- **系统托盘**：左键切换窗口显隐；右键在托盘图标右上角紧贴弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、172×203px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
 - **全局热键**：默认 `Alt+Shift+G`；设置页可录制修改并按配置注册，注册失败时保留原热键；默认热键被占用时自动回退 `Alt+Shift+F9`；`GB_HOTKEY` 环境变量可锁定热键。
 - **关闭与几何**：关闭窗口时保存窗口几何（`WxH+X+Y`，物理像素）并隐藏到托盘；下次启动恢复并钳制到最小尺寸；托盘「退出」或设置页「退出应用」才真正退出并清理辅助进程。
 - **粘贴到 Gemini**：写入剪贴板并唤起 Gemini 输入框（Shift+Esc / Ctrl+Shift+O / Ctrl+V）；设置项「自动粘贴到 Gemini」关闭时仅写入剪贴板。
@@ -127,4 +127,4 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **热键不生效**：可能被其他程序占用，应用会自动回退到 `Alt+Shift+F9`；也可在设置页重新录制或通过 `GB_HOTKEY` 指定。
 - **构建失败**：确认 `scripts\build-installer.bat` 中的 MSVC / Windows SDK 路径与本机一致，且命令行能定位到 MSVC 的 `link.exe`（需优先于 Git Bash 的 `/usr/bin/link`）。
 - **窗口关闭后找不到程序**：关闭按钮仅隐藏到系统托盘，请点击托盘图标或托盘菜单「显示主页面」。
-- **自定义标题栏拖动无效**：确认点击的是标题栏空白区域而非按钮，并按住后移动超过 4px；拖动由自定义命令 `start_window_drag` 发送原生消息，不依赖 `core:window:allow-start-dragging`，窗口权限仍保留 `toggle-maximize` 与 `is-maximized` 用于最大化和图标同步。
+- **自定义标题栏拖动无效**：确认点击的是标题栏空白区域而非按钮，并按下后产生位移；拖动由自定义命令 `start_window_drag` 发送非阻塞原生消息。

@@ -1,10 +1,9 @@
 # Gemini Bridge Desktop 交接文档
 
 - 交接日期：2026-12-22
-- 当前版本：v0.5.3
-- 当前提交：`a44642b`（main 分支已推送，tag `v0.5.3`）
+- 当前版本：v0.5.6
 - 仓库：<https://github.com/which0113/gemini-bridge-desktop>
-- 最新 Release：<https://github.com/which0113/gemini-bridge-desktop/releases/tag/v0.5.3>
+- 最新 Release：<https://github.com/which0113/gemini-bridge-desktop/releases/tag/v0.5.6>
 
 本文档面向后续维护者，说明当前交付状态、架构入口、构建发布流程、验证方式与注意事项。界面规范见 `docs/ui-spec.md`，桌面端开发细节见 `src/desktop/README.md`，部署与配置见根目录 `README.md`。
 
@@ -28,10 +27,10 @@ Gemini Bridge Desktop 是 Gemini Bridge 本机 MCP 后端的 Windows 桌面伴�
 
 | 交付物 | 路径 / 地址 |
 |---|---|
-| NSIS 安装包（当前用户安装） | `src/desktop/src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.3_x64-setup.exe` |
+| NSIS 安装包（当前用户安装） | `src/desktop/src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.6_x64-setup.exe` |
 | 免安装可执行文件 | `src/desktop/src-tauri/target/release/gemini-bridge-desktop.exe` |
-| GitHub Release 资产 | `Gemini-Bridge-Desktop_0.5.3_x64-setup.exe`、`gemini-bridge-desktop.exe` |
-| 源码仓库 | <https://github.com/which0113/gemini-bridge-desktop>（`main`，tag `v0.5.3`） |
+| GitHub Actions 自动发布 | `.github/workflows/release.yml`（推送 `v*` 标签或手动触发） |
+| 源码仓库 | <https://github.com/which0113/gemini-bridge-desktop>（`main`，tag `v0.5.6`） |
 
 安装前若旧版本仍在托盘中运行，建议先从托盘菜单「退出」，再运行安装包，避免旧进程占用可执行文件。
 
@@ -76,6 +75,24 @@ Gemini 桌面端
 
 ## 4. 最近版本变更摘要
 
+### v0.5.6（commit `91d070c`）
+
+- 新增 `.github/workflows/release.yml` 自动化构建与 GitHub Release 发布工作流（支持 `v*` 标签自动发布与手动 `workflow_dispatch` 产物上传）。
+- 移除侧栏 Tab 鼠标悬浮 tooltip（保留 `aria-label`）。
+- 规范化 `README.md`、`src/desktop/README.md` 与 `docs/handover.md`。
+
+### v0.5.5（commit `1b0f2d1`）
+
+- 将 `bridge_request` 与 `paste_to_gemini` 改为 `async fn` + `spawn_blocking`，彻底解除轮询/操作对 UI 主线程的阻塞。
+- 新增 `_policyQueues` 与 `_configQueue` 串行队列，修复快速切换权限触发 revision 冲突报错与设置覆盖问题。
+- 窗口标题栏改为非阻塞 `PostMessageW`，任意非零位移即拖动；补充 DWM 窗口外描边与标题栏底部分隔描边。
+- 托盘菜单宽度收窄至 172px 并紧贴托盘图标右上角；统一 iOS 同心圆角曲率（`内圆角 = 外圆角 - 内边距`）。
+- 移除所有顶部气泡提示；完全自动审批与恢复默认询问策略均补齐分段滑块平滑动效；修复 CSP 阻止 GitHub API 检查更新；对调「发布页」与「检查更新」按钮；首页「最近活动」移除更新时间并统一空态/加载态居中卡片尺寸。
+
+### v0.5.4（commit `f4e889a`）
+
+- 全项目安全审查与加固：调整 MCP 中间件顺序并限制请求体缓冲与日志轮转、启用 Tauri CSP、校验 `open_external` 与 `bridge_state_dir`、自更新流式解压上限与 SHA-256 校验、Cookie 同步限额与 Windows ACL、`command_policy` 高风险解释器与 Git 参数拦截、`machine_ops` 子树保护扩展、移除 `config/GeminiBridgeMCPService.xml` Git 跟踪等。
+
 ### v0.5.3（commit `a44642b`）
 
 - 标题栏拖动补充光标屏幕坐标 `lParam` 并保证在窗口线程执行，修复拖动不跟手；继续保持可连续拖动。
@@ -116,13 +133,16 @@ scripts\build-installer.bat
 - `src/desktop/web/app.js` 中 `system.version`
 - `README.md`、`src/desktop/README.md`、`docs/ui-spec.md`、`docs/handover.md`
 
-发布步骤（按既有约定）：
+发布步骤（推荐自动化）：
 
-1. 删除旧版安装包，执行 `scripts\build-installer.bat` 生成新 exe 与 NSIS 安装包。
-2. 更新文档、提交并推送 `main`。
-3. 打 tag（如 `v0.5.3`）并推送。
-4. 使用 GitHub Release API 创建 Release，并上传安装包（`Gemini-Bridge-Desktop_<ver>_x64-setup.exe`）与绿色版（`gemini-bridge-desktop.exe`）。
-5. 更新 `docs/handover.md` 与工作区日志。
+1. 同步更新版本号（`package.json`、`Cargo.toml`、`tauri.conf.json`、`app.js`）与文档。
+2. 提交并推送到 `main`。
+3. 单独推送 `v*` 标签（如 `git tag -a v0.5.6 -m "..." && git push origin v0.5.6`）或前往 GitHub Actions 手动运行 **Release Desktop** 工作流。
+4. 工作流会在 `windows-latest` 上自动构建 NSIS 安装包与 `gemini-bridge-desktop.exe`，上传为 Artifact 并在 tag 触发时自动创建 GitHub Release。
+
+> 如未看到工作流触发，请检查 GitHub 仓库 `Settings -> Actions -> General` 是否已启用 Actions 并授予 Workflow **Read and write permissions**。
+
+本地备用构建：`scripts\build-installer.bat`。
 
 ## 6. 测试与验证
 
