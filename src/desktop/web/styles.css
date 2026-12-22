@@ -33,8 +33,9 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-lg: 0 22px 64px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.06);
   --backdrop: rgba(0, 0, 0, 0.28);
-  /* Radius tokens: 10 / 14 / 20 / 28 (larger iOS-style continuous-curvature corners) */
+  /* Concentric iOS continuous-curvature radius tokens (inner = outer - padding) */
   --r-xs: 10px;
+  --r-seg-inner: 12px;
   --r-sm: 14px;
   --r-md: 20px;
   --r-lg: 28px;
@@ -132,6 +133,7 @@ body {
 .titlebar {
   flex: 0 0 44px; height: 44px; display: flex; align-items: stretch;
   background: var(--sidebar); color: var(--ink);
+  border-bottom: 1px solid var(--divider);
   position: relative; z-index: 20;
 }
 .titlebar-brand {
@@ -144,7 +146,6 @@ body {
   color: #fff; font-weight: 800; font-size: 13px; line-height: 1;
   display: flex; align-items: center; justify-content: center;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 6px rgba(0, 122, 255, 0.22);
-  corner-shape: squircle;
 }
 .titlebar-title {
   min-width: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.1px;
@@ -168,9 +169,10 @@ button, input, select, textarea { font: inherit; color: inherit; line-height: in
 button { cursor: pointer; }
 ::selection { background: var(--accent-soft); }
 
-/* Continuous-curvature corners (iOS-style superellipse) with circular fallback */
+/* Consistent iOS continuous-curvature (squircle) corners across all nested rings */
 .card, .tile, .dialog, .toast, .btn, .input, .seg, .seg-thumb, .seg button,
-.main, .nav-item, .picker-menu, .picker-option, .approval-targets, .inline-error, .hotkey-recorder, .nav-thumb, .project-picker,
+.main, .nav-item, .nav-thumb, .picker-menu, .picker-option, .tray-menu, .tray-item,
+.approval-targets, .inline-error, .hotkey-recorder, .project-picker,
 .badge, .titlebar-logo {
   corner-shape: squircle;
 }
@@ -214,8 +216,8 @@ input[type="range"].slider:focus-visible {
   position: absolute; top: 0; left: 0; width: 0; height: 0;
   border-radius: var(--r-sm); background: var(--accent-soft);
   z-index: 0; pointer-events: none; opacity: 0;
-  corner-shape: squircle;
-  transition: transform 0.28s var(--ease), width 0.24s var(--ease), height 0.24s var(--ease);
+  will-change: transform;
+  transition: transform 0.22s var(--ease);
 }
 .nav-thumb.ready { opacity: 1; }
 .nav-item {
@@ -246,16 +248,16 @@ input[type="range"].slider:focus-visible {
   overflow: hidden;
   box-shadow: inset 1px 0 0 var(--divider);
 }
-.scroll { position: absolute; inset: 0; overflow-y: auto; padding: 24px 30px 34px; }
+.scroll { position: absolute; inset: 0; overflow-y: auto; padding: 18px 30px 34px; overscroll-behavior: contain; contain: layout style; }
 .scroll::-webkit-scrollbar { width: 10px; }
 .scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 3px solid var(--bg); }
 .scroll::-webkit-scrollbar-track { background: transparent; }
 .page { max-width: 100%; }
-.page.page-enter { animation: pageIn 0.18s ease-out; }
-@keyframes pageIn { from { opacity: 0.45; } to { opacity: 1; } }
+.page.page-enter { animation: pageIn 0.12s ease-out; }
+@keyframes pageIn { from { opacity: 0.6; } to { opacity: 1; } }
 
-.page-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
-.page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.3px; margin: 0; line-height: 1.35; }
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; min-height: 38px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.3px; margin: 0; line-height: 1; }
 .page-actions { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
 
 /* ---------- Cards ---------- */
@@ -317,7 +319,6 @@ input[type="range"].slider:focus-visible {
   background: var(--input-bg); color: var(--ink);
   font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1.4;
   cursor: pointer; user-select: none; white-space: nowrap;
-  corner-shape: squircle;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, color 0.14s ease;
 }
 .hotkey-recorder:hover { background: var(--input-bg); }
@@ -334,7 +335,7 @@ input[type="range"].slider:focus-visible {
 }
 .seg-thumb {
   position: absolute; top: 2px; bottom: 2px; left: 0; width: 0;
-  border-radius: var(--r-xs); background: var(--seg-selected);
+  border-radius: var(--r-seg-inner); background: var(--seg-selected);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   transition: transform 0.26s var(--ease), width 0.26s var(--ease);
   z-index: 0; pointer-events: none; opacity: 0;
@@ -343,7 +344,7 @@ input[type="range"].slider:focus-visible {
 .seg button {
   position: relative; z-index: 1;
   border: none; background: transparent; color: var(--muted);
-  height: 28px; padding: 0 12px; border-radius: var(--r-xs);
+  height: 28px; padding: 0 12px; border-radius: var(--r-seg-inner);
   font-size: 12px; font-weight: 500; line-height: 1.4;
   transition: color 0.16s ease; white-space: nowrap;
 }
@@ -417,7 +418,7 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 .picker-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .picker-menu {
   position: fixed; z-index: 120; min-width: 140px; max-height: 260px; overflow-y: auto;
-  padding: 4px; background: var(--surface); color: var(--ink);
+  padding: 6px; background: var(--surface); color: var(--ink);
   border: 1px solid var(--divider); border-radius: var(--r-md);
   box-shadow: var(--shadow-lg);
   animation: pickerIn 0.16s var(--ease);
@@ -425,7 +426,7 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 @keyframes pickerIn { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
 .picker-option {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 8px 10px; border: none; background: transparent; border-radius: var(--r-xs);
+  padding: 8px 10px; border: none; background: transparent; border-radius: var(--r-sm);
   font-size: 13px; line-height: 1.4; color: var(--ink); text-align: left;
 }
 .picker-option:hover, .picker-option.active { background: var(--surface-alt); }
@@ -580,14 +581,12 @@ body.tray-window { display: block; background: transparent; padding: 14px; overf
   width: 100%; padding: 6px;
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--divider); border-radius: var(--r-md);
-  corner-shape: squircle;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 .tray-item {
   display: flex; align-items: center; gap: 10px;
   width: 100%; height: 38px; padding: 0 10px;
   border: none; border-radius: var(--r-sm);
-  corner-shape: squircle;
   background: transparent; color: var(--ink);
   font-size: 13px; font-weight: 500; line-height: 1.5; text-align: left;
   transition: background 0.12s ease, color 0.12s ease;
@@ -602,6 +601,7 @@ body.tray-window { display: block; background: transparent; padding: 14px; overf
 
 /* ---------- Toast ---------- */
 .toast {
+  display: none !important;
   position: fixed; left: 50%; top: 14px; transform: translate(-50%, -12px);
   display: inline-flex; align-items: center; justify-content: center;
   max-width: min(580px, calc(100vw - 32px));

@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.4', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.5', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -245,16 +245,17 @@ function positionNavThumb(nav, instant = false) {
   const btn = nav.querySelector('.nav-item.selected');
   if (!btn) { thumb.classList.remove('ready'); return; }
   const apply = () => {
-    thumb.style.width = btn.offsetWidth + 'px';
-    thumb.style.height = btn.offsetHeight + 'px';
-    thumb.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`;
+    const w = btn.offsetWidth + 'px';
+    const h = btn.offsetHeight + 'px';
+    if (thumb.style.width !== w) thumb.style.width = w;
+    if (thumb.style.height !== h) thumb.style.height = h;
+    thumb.style.transform = `translate3d(${btn.offsetLeft}px, ${btn.offsetTop}px, 0)`;
     thumb.classList.add('ready');
   };
   if (instant) {
     thumb.style.transition = 'none';
     apply();
-    void thumb.offsetWidth;
-    thumb.style.transition = '';
+    requestAnimationFrame(() => { thumb.style.transition = ''; });
   } else {
     apply();
   }
@@ -524,16 +525,27 @@ function applyTheme() {
   const theme = (state.cfg && state.cfg.theme) || 'auto';
   document.documentElement.setAttribute('data-theme', theme);
 }
+let _configQueue = Promise.resolve();
+let _configPending = 0;
 async function saveConfig(patch) {
-  const merged = Object.assign({}, state.cfg, patch);
-  try {
-    const saved = await invoke('save_config', { config: merged });
-    state.cfg = saved;
-    return saved;
-  } catch (e) {
-    toast('保存设置失败：' + friendlyError(e, 'save_config'), 'danger', 4500);
-    return state.cfg;
-  }
+  state.cfg = Object.assign({}, state.cfg, patch);
+  _configPending++;
+  const run = async () => {
+    const merged = Object.assign({}, state.cfg);
+    try {
+      const saved = await invoke('save_config', { config: merged });
+      if (_configPending === 1 && saved) state.cfg = saved;
+      return saved;
+    } catch (e) {
+      toast('保存设置失败：' + friendlyError(e, 'save_config'), 'danger', 4500);
+      return state.cfg;
+    } finally {
+      _configPending = Math.max(0, _configPending - 1);
+    }
+  };
+  const next = _configQueue.then(run, run);
+  _configQueue = next.catch(() => {});
+  return next;
 }
 async function refreshSystemStatus() {
   try {
@@ -544,19 +556,13 @@ async function refreshSystemStatus() {
 
 /* ---------------- Toast / 声音 ---------------- */
 
-function toast(text, tone = 'ok', duration = 2800) {
-  const el = document.getElementById('toast');
-  if (!el) return;
-  const msg = el.querySelector('.msg');
-  el.className = 'toast ' + (tone === 'ok' ? 'ok' : tone);
-  if (msg) msg.textContent = text;
-  el.hidden = false;
-  void el.offsetWidth;
-  el.classList.add('show');
+function toast(_text, _tone = 'ok', _duration = 2800) {
   clearTimeout(state.toastTimer);
-  // 出错信息稍作停留；时间到后自动淡出，也可点击提示立即关闭
-  const ms = tone === 'danger' ? Math.max(duration, 4500) : duration;
-  state.toastTimer = setTimeout(hideToast, ms);
+  const el = document.getElementById('toast');
+  if (el) {
+    el.classList.remove('show');
+    el.hidden = true;
+  }
 }
 function hideToast() {
   const el = document.getElementById('toast');
@@ -1091,8 +1097,7 @@ function renderPage(force, animate = false) {
   if (scrollEl) scrollEl.scrollTop = top;
   if (animate) {
     pageEl.classList.remove('page-enter');
-    void pageEl.offsetWidth;
-    pageEl.classList.add('page-enter');
+    requestAnimationFrame(() => { pageEl.classList.add('page-enter'); });
   } else {
     pageEl.classList.remove('page-enter');
   }
@@ -1151,7 +1156,7 @@ function overviewHTML() {
   if (state.activityRefreshing) {
     activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在刷新活动…</span></div></div>';
   } else if (!state.activities.length) {
-    activityHTML = '<div class="card flush activity-card" id="activityCard"><div class="empty-inline">暂无最近活动</div></div>';
+    activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span>暂无最近活动</span></div></div>';
   } else {
     const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
     activityHTML = `<div class="card flush activity-card" id="activityCard">${rows}</div>`;
@@ -1168,7 +1173,7 @@ function overviewHTML() {
       <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
     ${approvalsPreview}
-    <div class="section-title">最近活动<span class="hint">${state.lastPollHHMM ? `更新于 ${state.lastPollHHMM}` : ''}</span><span class="spacer"></span>${refreshButton}</div>
+    <div class="section-title">最近活动<span class="spacer"></span>${refreshButton}</div>
     ${activityHTML}
     <div class="group-footer activity-note">在 Gemini 中调用本机工具后，记录会显示在这里。</div>`;
 }
@@ -1284,7 +1289,7 @@ function memoryHTML() {
         </div>
       </div>
     </div>
-    <div class="group-footer">开启后会在会话中自动维护记忆与检查点。</div>`;
+    <div class="group-footer">自动防失忆默认关闭，开启后在会话中自动维护记忆。点压缩存档可保存当前进度快照。</div>`;
 }
 
 function renderMemoryList(animate = false) {
@@ -1548,7 +1553,7 @@ function settingsHTML() {
       </div>
       ${toggleRow('自动粘贴到 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
     </div>
-    <div class="group-footer">「自动粘贴到 Gemini」关闭时，粘贴仅写入剪贴板。</div>
+    <div class="group-footer">自动粘贴到 Gemini 关闭时，粘贴仅写入剪贴板。</div>
     <div class="section-title">连接</div>
     <div class="card tight" id="connectorCard">
       <div class="row" id="hotkeyRow">
@@ -1586,9 +1591,8 @@ function settingsHTML() {
       <div class="update-row">
         <div><div class="card-title">版本与更新</div><div class="update-line ${updCls}">${esc(updTxt)}</div></div>
         <div class="row-control">
-          ${hasUpd ? '<button type="button" class="btn primary sm" data-action="open-release">打开下载页</button>' : ''}
+          ${hasUpd ? '<button type="button" class="btn primary sm" data-action="open-release">打开下载页</button>' : '<button type="button" class="btn ghost sm" data-action="open-release">发布页</button>'}
           <button type="button" class="btn secondary sm" data-action="check-update" ${state.updateChecking ? 'disabled' : ''}>${state.updateChecking ? '检查中…' : '检查更新'}</button>
-          ${hasUpd ? '' : '<button type="button" class="btn ghost sm" data-action="open-release">发布页</button>'}
         </div>
       </div>
     </div>
@@ -1618,24 +1622,34 @@ async function bulkPolicy(decision, keepReadAllow) {
   for (const entry of policies) {
     const pid = String(entry.projectId || '');
     if (!pid) continue;
-    const rev = Number(entry.revision || 1);
-    const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
-    const plugins = Object.assign({}, nextPolicy.plugins || {});
-    for (const [key] of POLICY_LABELS) {
-      const val = (keepReadAllow && key === 'read') ? 'allow' : decision;
-      if (key.startsWith('plugin:')) plugins[key.split(':')[1]] = val;
-      else nextPolicy[key] = val;
-    }
-    nextPolicy.plugins = plugins;
-    const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
-    entry.policy = (res && res.policy) || nextPolicy;
-    if (res && Number.isFinite(Number(res.revision))) entry.revision = Number(res.revision);
+    await enqueuePolicySave(pid, async () => {
+      const rev = Number(entry.revision || 1);
+      const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
+      const plugins = Object.assign({}, nextPolicy.plugins || {});
+      for (const [key] of POLICY_LABELS) {
+        const val = (keepReadAllow && key === 'read') ? 'allow' : decision;
+        if (key.startsWith('plugin:')) plugins[key.split(':')[1]] = val;
+        else nextPolicy[key] = val;
+      }
+      nextPolicy.plugins = plugins;
+      const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
+      entry.policy = (res && res.policy) || nextPolicy;
+      if (res && Number.isFinite(Number(res.revision))) entry.revision = Number(res.revision);
+    });
   }
+}
+
+const _policyQueues = new Map();
+
+function enqueuePolicySave(pid, fn) {
+  const prev = _policyQueues.get(pid) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  _policyQueues.set(pid, next.catch(() => {}));
+  return next;
 }
 
 async function setPolicyField(el) {
   const pid = el.dataset.project;
-  const rev = Number(el.dataset.revision);
   const key = el.dataset.key;
   const val = el.dataset.val;
   const policies = (state.dashboard && state.dashboard.policies) || [];
@@ -1653,8 +1667,7 @@ async function setPolicyField(el) {
       autoSwitch.setAttribute('aria-checked', 'false');
     }
     syncPageSig();
-    await saveConfig({ autoApproveAll: false });
-    syncPageSig();
+    saveConfig({ autoApproveAll: false }).then(() => syncPageSig()).catch(() => {});
   }
   const prevPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
   const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
@@ -1663,8 +1676,9 @@ async function setPolicyField(el) {
   } else {
     nextPolicy[key] = val;
   }
-  // Optimistic UI: move the segmented thumb immediately, save in the background
+  // Optimistic UI: move the segmented thumb immediately, serialize backend saves per project
   entry.policy = nextPolicy;
+  syncPageSig();
   const seg = el.closest('.seg');
   if (seg) {
     seg.querySelectorAll('button').forEach((b) => {
@@ -1674,50 +1688,97 @@ async function setPolicyField(el) {
     });
     positionSegThumb(seg);
   }
-  try {
-    const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
-    if (res && res.policy) entry.policy = res.policy;
-    if (res && Number.isFinite(Number(res.revision))) {
-      entry.revision = Number(res.revision);
-      document.querySelectorAll('[data-action="set-policy"]').forEach((b) => {
-        if (b.dataset.project === pid) b.dataset.revision = String(entry.revision);
-      });
+  const patchSnapshot = JSON.parse(JSON.stringify(nextPolicy));
+  enqueuePolicySave(pid, async () => {
+    const rev = Number(entry.revision || el.dataset.revision || 1);
+    try {
+      const res = await bridge('policy.save', { projectId: pid, policy: patchSnapshot, revision: rev });
+      if (res && Number.isFinite(Number(res.revision))) {
+        entry.revision = Number(res.revision);
+        document.querySelectorAll('[data-action="set-policy"]').forEach((b) => {
+          if (b.dataset.project === pid) b.dataset.revision = String(entry.revision);
+        });
+      }
+      // 仅在队列清空时回填后端 policy，避免旧请求响应覆盖后续乐观点击
+      if (JSON.stringify(entry.policy) === JSON.stringify(patchSnapshot) && res && res.policy) {
+        entry.policy = res.policy;
+      }
+      syncPageSig();
+    } catch (e) {
+      entry.policy = prevPolicy;
+      toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
+      await refreshAndRender(true);
     }
-    syncPageSig();
-  } catch (e) {
-    entry.policy = prevPolicy;
-    toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
-    await refreshAndRender(true);
-  }
+  });
+}
+
+function applyPolicyUIOptimistic(decision, keepReadAllow) {
+  const policies = (state.dashboard && state.dashboard.policies) || [];
+  policies.forEach((entry) => {
+    const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
+    const plugins = Object.assign({}, nextPolicy.plugins || {});
+    for (const [key] of POLICY_LABELS) {
+      const val = (keepReadAllow && key === 'read') ? 'allow' : decision;
+      if (key.startsWith('plugin:')) plugins[key.split(':')[1]] = val;
+      else nextPolicy[key] = val;
+    }
+    nextPolicy.plugins = plugins;
+    entry.policy = nextPolicy;
+  });
+  document.querySelectorAll('.seg').forEach((seg) => {
+    const probe = seg.querySelector('button[data-action="set-policy"]');
+    if (!probe) return;
+    const key = probe.dataset.key;
+    const targetVal = (keepReadAllow && key === 'read') ? 'allow' : decision;
+    const targetBtn = seg.querySelector(`button[data-action="set-policy"][data-val="${targetVal}"]`);
+    if (!targetBtn) return;
+    seg.querySelectorAll('button').forEach((b) => {
+      const active = b === targetBtn;
+      b.classList.toggle('selected', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    positionSegThumb(seg);
+  });
 }
 
 async function setAutoApprove(enabled, el) {
-  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: Boolean(enabled) });
+  const on = Boolean(enabled);
+  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: on });
   if (el) {
-    el.classList.toggle('on', Boolean(enabled));
-    el.setAttribute('aria-checked', String(Boolean(enabled)));
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-checked', String(on));
+  }
+  if (on) {
+    applyPolicyUIOptimistic('allow', false);
   }
   syncPageSig();
-  await saveConfig({ autoApproveAll: Boolean(enabled) });
-  if (enabled) {
+  await saveConfig({ autoApproveAll: on });
+  if (on) {
     try {
       await bulkPolicy('allow', false);
+      syncPageSig();
     } catch (e) {
-      toast('批量更新策略失败：' + friendlyError(e), 'danger', 3600);
+      await refreshAndRender(true);
     }
   }
-  await refreshAndRender(true);
 }
 
 async function resetPolicies() {
+  state.cfg = Object.assign({}, state.cfg, { autoApproveAll: false });
+  const autoSwitch = document.querySelector('[data-action="toggle-auto-approve"]');
+  if (autoSwitch) {
+    autoSwitch.classList.remove('on');
+    autoSwitch.setAttribute('aria-checked', 'false');
+  }
+  applyPolicyUIOptimistic('ask', true);
+  syncPageSig();
   await saveConfig({ autoApproveAll: false });
   try {
     await bulkPolicy('ask', true);
-    toast('已恢复默认安全询问策略（只读保持允许）', 'ok', 3200);
+    syncPageSig();
   } catch (e) {
-    toast('批量更新策略失败：' + friendlyError(e), 'danger', 3600);
+    await refreshAndRender(true);
   }
-  await refreshAndRender(true);
 }
 
 async function toggleSetting(key, el) {
@@ -1986,15 +2047,15 @@ function bindEvents() {
     let press = null;
     titlebar.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || isControl(e.target)) return;
+      e.preventDefault();
       press = { x: e.clientX, y: e.clientY };
     });
-    // 按住并移动超过阈值才调用原生拖动：避免快速点击时异步进入拖动导致 tao 的 dragging 标志残留
+    // 按住后只要有位移即调用非阻塞原生拖动，避免拖动结束后无法立即再次拖动
     window.addEventListener('mousemove', (e) => {
       if (!press) return;
       if (!(e.buttons & 1)) { press = null; return; }
-      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+      if (e.clientX === press.x && e.clientY === press.y) return;
       press = null;
-      // 直接调用 Rust 命令发送原生标题栏拖动消息，不经过 tao 的 startDragging 状态标记
       try {
         if (TAURI.core && TAURI.core.invoke) {
           invoke('start_window_drag').catch(() => {});
@@ -2006,6 +2067,8 @@ function bindEvents() {
     });
     const clearPress = () => { press = null; };
     window.addEventListener('mouseup', clearPress, true);
+    window.addEventListener('pointerup', clearPress, true);
+    window.addEventListener('pointercancel', clearPress, true);
     window.addEventListener('blur', clearPress);
     titlebar.addEventListener('dblclick', async (e) => {
       if (isControl(e.target)) return;

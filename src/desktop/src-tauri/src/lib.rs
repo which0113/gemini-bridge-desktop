@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -431,7 +431,7 @@ mod win32 {
         pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
         pub fn ReleaseCapture() -> BOOL;
         pub fn GetCursorPos(point: *mut POINT) -> BOOL;
-        pub fn SendMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: LPARAM) -> isize;
+        pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: LPARAM) -> BOOL;
     }
 
     #[link(name = "kernel32")]
@@ -755,7 +755,7 @@ fn mention_prefix(connector_name: &str) -> String {
 }
 
 fn trigger_paste_mention(app: &AppHandle) {
-    let state = app.state::<RuntimeState>();
+    let state = app.state::<Arc<RuntimeState>>();
     let cfg = state.cfg();
     let text = mention_prefix(&cfg.connector_name);
     let paste = cfg.paste_directly_into_gemini;
@@ -835,7 +835,7 @@ fn show_tray_menu(app: &AppHandle, rect: tauri::Rect, cursor_x: f64, cursor_y: f
     let (win_w, win_h) = menu
         .outer_size()
         .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((216, 203));
+        .unwrap_or((172, 203));
     let scale = menu.scale_factor().unwrap_or(1.0);
     let pad = (14.0 * scale).round() as i32;
     let icon_pos = rect.position.to_physical::<i32>(scale);
@@ -854,15 +854,16 @@ fn show_tray_menu(app: &AppHandle, rect: tauri::Rect, cursor_x: f64, cursor_y: f
     let center_y = iy + ih / 2.0;
     let (wa_x, wa_y, wa_w, wa_h) = monitor_work_area(app, (ix + iw) as i32, center_y as i32);
     let margin = 4;
-    let card_w = win_w - pad * 2;
     let card_h = win_h - pad * 2;
-    // 以图标为锚点：菜单右边缘对齐图标右侧，任务栏在下方时菜单出现在图标上方
+    // 以图标为锚点：菜单左下角紧贴托盘图标右上角（补偿 Windows 11 悬停底框留白）
     let above = center_y > wa_y as f64 + wa_h as f64 / 2.0;
-    let card_x = ((ix + iw) as i32 - card_w).max(wa_x + margin);
+    let nudge_x = (10.0 * scale).round() as i32;
+    let nudge_y = (4.0 * scale).round() as i32;
+    let card_x = (ix + iw) as i32 - nudge_x;
     let card_y = if above {
-        (iy as i32 - 8 - card_h).max(wa_y + margin)
+        (iy as i32 + nudge_y - card_h).max(wa_y + margin)
     } else {
-        ((iy + ih) as i32 + 8).min(wa_y + wa_h - card_h - margin)
+        ((iy + ih) as i32 - nudge_y).min(wa_y + wa_h - card_h - margin)
     };
     let mut x = card_x - pad;
     let mut y = card_y - pad;
@@ -891,7 +892,7 @@ fn save_window_geometry(app: &AppHandle) {
     if parse_geometry(&geom).is_none() {
         return;
     }
-    let state = app.state::<RuntimeState>();
+    let state = app.state::<Arc<RuntimeState>>();
     let mut cfg = match state.config.lock() {
         Ok(g) => g.clone(),
         Err(_) => return,
@@ -909,7 +910,7 @@ fn restore_window_geometry(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    let state = app.state::<RuntimeState>();
+    let state = app.state::<Arc<RuntimeState>>();
     let geom = state.cfg().window_geometry;
     let Some((w, h, x, y)) = parse_geometry(&geom) else {
         let _ = win.center();
@@ -973,12 +974,12 @@ fn register_hotkey_with_fallback(app: &AppHandle, state: &RuntimeState) -> bool 
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn get_config(state: State<RuntimeState>) -> AppConfig {
+fn get_config(state: State<Arc<RuntimeState>>) -> AppConfig {
     state.cfg()
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, state: State<RuntimeState>, config: AppConfig) -> Result<AppConfig, String> {
+fn save_config(app: AppHandle, state: State<Arc<RuntimeState>>, config: AppConfig) -> Result<AppConfig, String> {
     let prev_theme = state.cfg().theme;
     let clean = persist_config(&config)?;
     // 仅在主题真正变化时同步原生标题栏，避免每次保存设置都触发 WebView2 主题刷新与重绘
@@ -1004,9 +1005,9 @@ fn set_caption_colors(hwnd: isize, dark: bool) {
     const DWMWA_TEXT_COLOR: u32 = 36;
     // COLORREF = 0x00BBGGRR，与侧栏（tab 区）颜色保持一致
     let (caption, text, border): (u32, u32, u32) = if dark {
-        (0x0017_1515, 0x00F7_F5F5, 0x0017_1515) // sidebar #151517, text #f5f5f7
+        (0x0017_1515, 0x00F7_F5F5, 0x003D_3A3A) // sidebar #151517, text #f5f5f7, border #3a3a3d
     } else {
-        (0x00EE_E9E9, 0x001E_1C1C, 0x00EE_E9E9) // sidebar #e9e9ee, text #1c1c1e
+        (0x00EE_E9E9, 0x001E_1C1C, 0x00CE_CBCB) // sidebar #e9e9ee, text #1c1c1e, border #cbcbce
     };
     let use_dark: i32 = if dark { 1 } else { 0 };
     // DWMWCP_ROUND = 2：无边框自绘标题栏下保留 Windows 11 窗口圆角与系统阴影
@@ -1043,7 +1044,11 @@ fn apply_window_theme(app: &AppHandle, cfg: &AppConfig) {
 }
 
 #[tauri::command]
-fn bridge_request(state: State<RuntimeState>, op: String, fields: Option<Value>) -> Result<Value, String> {
+async fn bridge_request(
+    state: State<'_, Arc<RuntimeState>>,
+    op: String,
+    fields: Option<Value>,
+) -> Result<Value, String> {
     let mut obj = serde_json::Map::new();
     obj.insert("v".into(), json!(1));
     obj.insert("op".into(), json!(op));
@@ -1052,12 +1057,18 @@ fn bridge_request(state: State<RuntimeState>, op: String, fields: Option<Value>)
             obj.insert(k, v);
         }
     }
-    call_bridge(&state, &Value::Object(obj))
+    let st = Arc::clone(state.inner());
+    let req = Value::Object(obj);
+    tauri::async_runtime::spawn_blocking(move || call_bridge(&st, &req))
+        .await
+        .map_err(|e| format!("后台桥接任务异常：{e}"))?
 }
 
 #[tauri::command]
-fn paste_to_gemini(text: String, new_chat: bool, paste: bool) -> Result<String, String> {
-    paste_impl(&text, new_chat, paste)
+async fn paste_to_gemini(text: String, new_chat: bool, paste: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || paste_impl(&text, new_chat, paste))
+        .await
+        .map_err(|e| format!("粘贴任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1138,7 +1149,7 @@ async fn pick_folder(app: AppHandle, default_path: Option<String>) -> Result<Opt
 }
 
 #[tauri::command]
-fn get_system_status(state: State<RuntimeState>) -> Value {
+fn get_system_status(state: State<Arc<RuntimeState>>) -> Value {
     let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
     json!({
         "version": APP_VERSION,
@@ -1150,7 +1161,7 @@ fn get_system_status(state: State<RuntimeState>) -> Value {
 }
 
 #[tauri::command]
-fn set_hotkey_enabled(app: AppHandle, state: State<RuntimeState>, enabled: bool) -> Value {
+fn set_hotkey_enabled(app: AppHandle, state: State<Arc<RuntimeState>>, enabled: bool) -> Value {
     let gs = app.global_shortcut();
     let ok = if enabled {
         let configured = effective_hotkey(&state.cfg());
@@ -1176,7 +1187,7 @@ fn set_hotkey_enabled(app: AppHandle, state: State<RuntimeState>, enabled: bool)
 }
 
 #[tauri::command]
-fn set_hotkey(app: AppHandle, state: State<RuntimeState>, hotkey: String) -> Result<Value, String> {
+fn set_hotkey(app: AppHandle, state: State<Arc<RuntimeState>>, hotkey: String) -> Result<Value, String> {
     let key = hotkey.trim().to_string();
     if key.is_empty() {
         return Err("请填写热键组合，例如 Alt+Shift+G。".into());
@@ -1265,7 +1276,7 @@ fn perform_window_drag(hwnd_value: isize) {
         let _ = GetCursorPos(&mut pt);
         let lparam = (((pt.y as u16) as isize) << 16) | ((pt.x as u16) as isize);
         let _ = ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+        let _ = PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
     }
 }
 
@@ -1315,7 +1326,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .manage(RuntimeState::new(cfg))
+        .manage(Arc::new(RuntimeState::new(cfg)))
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
@@ -1357,7 +1368,7 @@ pub fn run() {
                         if let Some(w) = handle_ev.get_webview_window("main") {
                             let _ = w.hide();
                         }
-                        let state = handle_ev.state::<RuntimeState>();
+                        let state = handle_ev.state::<Arc<RuntimeState>>();
                         if !state.tray_hint_shown.swap(true, Ordering::SeqCst) {
                             notify(
                                 &handle_ev,
@@ -1386,7 +1397,7 @@ pub fn run() {
 
             // 全局热键：按配置注册（默认 Alt+Shift+G 被占用时自动回退到 Alt+Shift+F9）
             if initial.hotkey_enabled {
-                let st = handle.state::<RuntimeState>();
+                let st = handle.state::<Arc<RuntimeState>>();
                 register_hotkey_with_fallback(&handle, &st);
             }
             // 系统托盘：左键切换主窗口；右键显示自定义 iOS 风格菜单（显示主页面 / 记忆管理 / 设置 / 退出）
@@ -1455,7 +1466,7 @@ pub fn run() {
         .expect("failed to build Gemini Bridge Desktop");
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(state) = app_handle.try_state::<RuntimeState>() {
+            if let Some(state) = app_handle.try_state::<Arc<RuntimeState>>() {
                 state.kill_bridge();
             }
         }
