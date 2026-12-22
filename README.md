@@ -10,6 +10,7 @@
 |---|---|
 | `README.md`（本文件） | 项目总览、架构、部署、构建与配置说明 |
 | `docs/ui-spec.md` | 界面与交互规范（标题栏、布局、色彩、文案、控件与无障碍） |
+| `docs/handover.md` | 项目交接文档（当前状态、架构、构建发布、测试与维护注意事项） |
 | `src/desktop/README.md` | 桌面端开发文档（目录、命令、运行时行为、自测清单） |
 | `src/backend/使用说明（先看我）.md` | 后端整合包使用说明 |
 
@@ -241,7 +242,7 @@ scripts\verify.bat
 
 ## 维护约定
 
-- 修改界面或交互时同步更新 `docs/ui-spec.md` 与相关 README，保持文档与实现一致。
+- 修改界面或交互时同步更新 `docs/ui-spec.md` 与相关 README，保持文档与实现一致；每次发布后同步更新 `docs/handover.md` 中的版本、提交与已知事项。
 - 不提交密钥、token、`tools/` 二进制、`src-tauri/target/`、`src-tauri/gen/`、`node_modules/`（已在 `.gitignore` 忽略）。
 - `src/desktop/src-tauri/capabilities/default.json` 采用最小权限原则；新增窗口 API 时只追加必要权限。
 - 后端推荐 Python 3.11/3.12（Python 3.14 实测可用）；大文件依赖优先使用官方 PyPI 源。

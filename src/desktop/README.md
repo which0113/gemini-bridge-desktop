@@ -25,6 +25,8 @@ desktop/
 ├── README.md                   本文件
 ├── web/
 │   ├── index.html              页面骨架（自定义标题栏、侧栏、主面板、对话框、提示条）
+│   ├── tray-menu.html          自定义托盘菜单窗口（透明无边框、188px 内容宽）
+│   ├── tray-menu.js            托盘菜单主题跟随、键盘导航与 tray_menu_action 调用
 │   ├── styles.css              Apple HIG 语义色板（浅/深/自动）、布局、控件、动效与无障碍样式
 │   └── app.js                  状态管理、Tauri 调用、五页渲染、轮询、事件与快捷键
 └── src-tauri/
@@ -109,8 +111,8 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 
 已覆盖并在每次界面改动后回归验证：
 
-- 五页渲染与导航、轮询刷新、错误态/加载态、自定义弹出选择器、分段控件键盘与滑块动画。
-- 标题栏：44px 高度、按住移动阈值拖动、快速点击不误触拖动、双击最大化、最小化/最大化（还原图标同步）/关闭 API 调用。
+- 五页渲染与导航、轮询刷新、错误态/加载态、自定义弹出选择器、分段控件键盘与滑块动画、tab 切换单次渲染与 0.18s 轻量过渡。
+- 标题栏：44px 高度、按住移动阈值拖动（Rust `start_window_drag` 原生实时拖动）、快速点击不误触拖动、双击最大化、最小化/最大化（还原图标同步）/关闭 API 调用。
 - 设置：区域顺序、卡片合并与热键/连接器顺序、连接器输入居中/右对齐/省略与自动保存、Esc 还原、音量滑块与试听、主题切换、热键录制与失败恢复、当前项目切换与添加项目、项目下拉无勾选、更新警告无底色。
 - 记忆：搜索、分段切换、新建/编辑/删除、必填校验、所属项目下拉与自动汇总、注入当前/新对话、自动防失忆失败回滚、压缩存档、标题关闭历史记录、弹窗聚焦光圈右侧不被滚动条裁切。
 - 权限：完全自动审批联动关闭、策略保存与失败回滚、项目切换持久化。
@@ -125,4 +127,4 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **热键不生效**：可能被其他程序占用，应用会自动回退到 `Alt+Shift+F9`；也可在设置页重新录制或通过 `GB_HOTKEY` 指定。
 - **构建失败**：确认 `scripts\build-installer.bat` 中的 MSVC / Windows SDK 路径与本机一致，且命令行能定位到 MSVC 的 `link.exe`（需优先于 Git Bash 的 `/usr/bin/link`）。
 - **窗口关闭后找不到程序**：关闭按钮仅隐藏到系统托盘，请点击托盘图标或托盘菜单「显示主页面」。
-- **自定义标题栏拖动无效**：确认点击的是标题栏空白区域而非按钮，并按住后移动超过 4px；窗口权限需包含 `core:window:allow-start-dragging`、`core:window:allow-toggle-maximize` 与 `core:window:allow-is-maximized`。
+- **自定义标题栏拖动无效**：确认点击的是标题栏空白区域而非按钮，并按住后移动超过 4px；拖动由自定义命令 `start_window_drag` 发送原生消息，不依赖 `core:window:allow-start-dragging`，窗口权限仍保留 `toggle-maximize` 与 `is-maximized` 用于最大化和图标同步。
