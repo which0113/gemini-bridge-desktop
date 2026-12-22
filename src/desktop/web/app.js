@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.5', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.6', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -972,7 +972,7 @@ function renderNav() {
   if (!nav) return;
   if (!nav.querySelector('.nav-item')) {
     nav.innerHTML = '<span class="nav-thumb" aria-hidden="true"></span>' + NAV_ITEMS.map((item) =>
-      `<button type="button" class="nav-item" data-page="${item.id}" title="${item.label}" aria-label="${item.label}">${item.icon}<span class="label">${item.label}</span></button>`).join('');
+      `<button type="button" class="nav-item" data-page="${item.id}" aria-label="${item.label}">${item.icon}<span class="label">${item.label}</span></button>`).join('');
     state.navThumbReady = false;
   }
   // 仅更新选中态/徽标，不重建按钮 DOM，切换带滑块位移动效
