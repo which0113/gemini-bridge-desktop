@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.8] - 2026-12-22
+
+### Added
+- **Goal Mode**: Added `goal_engine.py` with persistent goal state, MCP tools (`goal_start`, `goal_status`, `goal_update`, `goal_finish`), tool-call-limit pause detection, automatic `server_instructions` injection when enabled, Native Host/extension API routes, and a single `Goal 模式` switch under Settings → 通用 (default `false`).
+- Read-only auto-sync of mounted folders from `%LOCALAPPDATA%\Gemini\connected_folders.json` into project registry and dashboard.
+
+### Changed
+- Unified project permissions across all projects in both the desktop app and Chromium extension; removed project switchers in Settings/Permissions and the registered project footer on Home.
+- Refactored the Chromium extension UI (`style.css`, `cookie_sync.html`) to Apple HIG / iOS style with concentric squircle radii and tab/button motion.
+- Replaced all desktop and extension icons/logos (SVG, PNG, ICO) with a fuller, pure-transparent Gemini-style sparkle mark.
+- Disabled WebView2 default context menu (outside editable inputs), browser shortcuts (`Ctrl+S/P/U/R/F/G`, `Ctrl+Shift+I/J/R`, `Alt+Left/Right`, `F3/F7/F12`), accidental zoom (`Ctrl+Wheel`, `Ctrl+±/0`), and non-editable `dragstart`.
+
+### Fixed
+- Fixed homepage statistics and recent activity staying empty due to `activity.list` omitting the required `cursor` parameter.
+
 ## [0.5.7] - 2026-12-22
 
 ### Changed

@@ -17,8 +17,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse
 
 from .workspace_admin import WorkspaceAdmin
-from .settings import session_tickets_disabled, write_json
+from .settings import goal_mode_enabled, session_tickets_disabled, write_json
 from .command_runtime import register_commands
+from .goal_engine import register_goals
 from .files import add_file_tools, make_download_handler, make_upload_handler
 from .git_tools import add_git_tools
 from .local_runtime import reap_dead_dirs
@@ -66,7 +67,15 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
             "若提示缺少会话编号或凭证，请用户点「填入凭证」并发送后再重试。"
         )
     )
+    goal_clause = (
+        "ACTIVE GOAL MODE (已自动开启，无需用户提及 /goal): For any multi-step task, automatically use "
+        "`goal_start(objective, acceptance_criteria, max_turns)` to track progress, `goal_update(completed_step, next_hint)` "
+        "after each milestone, and `goal_finish(summary)` once verified (outputting `GOAL_COMPLETE`).\n\n"
+        if goal_mode_enabled(state_path)
+        else ""
+    )
     return (
+        f"{goal_clause}"
         "Gemini Bridge connects this assistant to the user's local project directories, local code, local files, "
         "local Git repositories, and owner-approved commands (访问用户本机项目目录、本地代码、文件、Git 与命令行). "
         "For any local code/file/repo/PC task, ALWAYS use these MCP tools instead of a cloud sandbox.\n\n"
@@ -89,6 +98,9 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
         "MEMORY & COMPACT: On entering a project or after web context summarization/expired images, call `machine_memory_recall(project_scope=...)` "
         "first (and `machine_read_image` on returned `image_refs`). Save finalized rules/assets via `machine_memory_save`. "
         "On `/compact` or checkpoint requests, save via `machine_save_checkpoint`; on `CKPT-...` resume, load via `machine_load_checkpoint`. "
+        "GOAL MODE (`/goal`): When the user sets a long-running goal, call `goal_start(objective, acceptance_criteria, max_turns)`. "
+        "Track progress with `goal_update(completed_step, next_hint)`, check `goal_status` if resuming after context reset, "
+        "and call `goal_finish(summary)` once all acceptance criteria are verified (then output `GOAL_COMPLETE`).\n\n"
         "When a tool result includes `_workspace_anchor`, honor its `pinned_rules`, reference `recent_modified_files` to avoid losing context, "
         "and load `latest_checkpoint_id` if full prior progress is needed.\n\n"
         "APPROVAL, PATHS & IMAGES: If `status=\"pending\"`, ask the user to confirm in Gemini Bridge and check `approval_status`. "
@@ -323,11 +335,13 @@ def build_app(
     add_git_tools(mcp, root, state, projects)
     extensions = PluginContext(mcp, projects, state, auth)
     register_commands(extensions)
+    register_goals(extensions)
     if sys.platform == "win32":
         from .window_screenshot import register_window_screenshot
 
         register_window_screenshot(extensions)
     extensions.capabilities["command"] = True
+    extensions.capabilities["goalMode"] = True
     extensions.capabilities["sessionTicketsToggle"] = True
     extensions.capabilities["sessionTicketsDefaultDisabled"] = _session_tickets_disabled()
     tickets_enabled = not _session_tickets_disabled(state)

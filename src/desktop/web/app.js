@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.7', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.8', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -850,7 +850,7 @@ async function fetchBackend() {
     }
     state.approvals = pending;
     try {
-      const act = await bridge('activity.list');
+      const act = await bridge('activity.list', { cursor: null });
       state.activities = (act.items || []).slice(0, 20);
     } catch (_) { /* ignore */ }
   } else {
@@ -1061,7 +1061,7 @@ function pageSignature() {
   }
   if (state.page === 'settings') {
     const c = state.cfg || {};
-    return [base, c.connectorName, c.hotkeyEnabled, c.pasteDirectlyIntoGemini, c.soundEnabled,
+    return [base, c.connectorName, c.hotkeyEnabled, c.goalModeEnabled, c.pasteDirectlyIntoGemini, c.soundEnabled,
       c.taskDoneSound, c.autoCheckUpdates, c.theme, c.soundVolume,
       state.system.hotkeyRegistered, state.system.hotkey, state.system.hotkeyFallback,
       state.selectedProjectId, c.currentProject || '', (d.projects || []).map((p) => p.id).join(','),
@@ -1142,7 +1142,7 @@ function overviewHTML() {
   } else if (ready) {
     dotClass = '';
     title = '已连接';
-    footer = `当前项目 ${projName}`;
+    footer = '';
   }
   const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">粘贴到 Gemini</button>`;
   let approvalsPreview = '';
@@ -1166,7 +1166,7 @@ function overviewHTML() {
       <div class="status-top"><span class="status-dot ${dotClass}"></span><span class="status-title">${esc(title)}</span></div>
       <div class="status-actions-row">${actions}</div>
     </div>
-    <div class="group-footer${footerCls}">${esc(footer)}</div>
+    ${footer ? `<div class="group-footer${footerCls}">${esc(footer)}</div>` : ''}
     <div class="tiles">
       <div class="tile"><div class="label">待审批</div><div class="value-row"><span class="value">${state.approvals.length}</span><span class="unit">项</span></div></div>
       <div class="tile"><div class="label">近期工具调用</div><div class="value-row"><span class="value">${state.activities.length}</span><span class="unit">次</span></div></div>
@@ -1507,8 +1507,7 @@ function permissionsHTML() {
   const rev = Number(entry.revision || 1);
   const policy = entry.policy || {};
   const plugins = policy.plugins || {};
-  const projSeg = projects.length > 1 ? `<div class="seg" role="group" aria-label="选择项目">${projects.slice(0, 4).map((p) => `<button type="button" aria-pressed="${String(p.id) === pid}" class="${String(p.id) === pid ? 'selected' : ''}" data-action="select-project" data-project="${esc(p.id)}">${esc(String(p.id).slice(0, 12))}</button>`).join('')}</div>` : '';
-  html += `<div class="section-title">项目权限${projSeg ? `<span class="spacer"></span>${projSeg}` : ''}</div>`;
+  html += `<div class="section-title">项目权限</div>`;
   html += '<div class="card policy-card">';
   POLICY_LABELS.forEach(([key, label]) => {
     const cur = key.startsWith('plugin:') ? (plugins[key.split(':')[1]] || 'ask') : (policy[key] || 'ask');
@@ -1551,9 +1550,10 @@ function settingsHTML() {
           <span class="inline-label" id="volumeLabel">${vol}%</span>
         </div>
       </div>
+      ${toggleRow('Goal 模式', 'goalModeEnabled', c.goalModeEnabled)}
       ${toggleRow('自动粘贴到 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
     </div>
-    <div class="group-footer">自动粘贴到 Gemini 关闭时，粘贴仅写入剪贴板。</div>
+    <div class="group-footer">Goal 模式开启后会自动检测 Gemini 是否因工具调用上限暂停并续跑。自动粘贴到 Gemini 关闭时，粘贴仅写入剪贴板。</div>
     <div class="section-title">连接</div>
     <div class="card tight" id="connectorCard">
       <div class="row" id="hotkeyRow">
@@ -1572,19 +1572,6 @@ function settingsHTML() {
       </div>
     </div>
     <div class="group-footer">连接器名称需与 Gemini 内的连接器一致。</div>
-    <div class="section-title">项目</div>
-    <div class="card tight">
-      <div class="row">
-        <div class="row-left"><div class="row-title">当前项目</div></div>
-        <div class="row-control">
-          <button type="button" class="input picker-btn project-picker" id="projectPicker" data-action="pick-project" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="projectPickerText">
-            <span id="projectPickerText">${esc(projectName)}</span>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-    <div class="group-footer">当前项目用于首页展示与默认权限分组。可切换已登记项目，也可选择本机文件夹添加项目。</div>
     <div class="section-title">软件</div>
     <div class="card update-card">
       ${toggleRow('自动检查更新', 'autoCheckUpdates', c.autoCheckUpdates)}
@@ -1676,8 +1663,18 @@ async function setPolicyField(el) {
   } else {
     nextPolicy[key] = val;
   }
-  // Optimistic UI: move the segmented thumb immediately, serialize backend saves per project
-  entry.policy = nextPolicy;
+  // Optimistic UI: move the segmented thumb immediately, apply uniformly to all registered projects
+  const snapshots = policies.map((p) => {
+    const prev = JSON.parse(JSON.stringify(p.policy || {}));
+    const next = JSON.parse(JSON.stringify(p.policy || {}));
+    if (key.startsWith('plugin:')) {
+      next.plugins = Object.assign({}, next.plugins || {}, { [key.split(':')[1]]: val });
+    } else {
+      next[key] = val;
+    }
+    p.policy = next;
+    return { p, prev, next: JSON.parse(JSON.stringify(next)) };
+  });
   syncPageSig();
   const seg = el.closest('.seg');
   if (seg) {
@@ -1688,27 +1685,29 @@ async function setPolicyField(el) {
     });
     positionSegThumb(seg);
   }
-  const patchSnapshot = JSON.parse(JSON.stringify(nextPolicy));
-  enqueuePolicySave(pid, async () => {
-    const rev = Number(entry.revision || el.dataset.revision || 1);
-    try {
-      const res = await bridge('policy.save', { projectId: pid, policy: patchSnapshot, revision: rev });
-      if (res && Number.isFinite(Number(res.revision))) {
-        entry.revision = Number(res.revision);
-        document.querySelectorAll('[data-action="set-policy"]').forEach((b) => {
-          if (b.dataset.project === pid) b.dataset.revision = String(entry.revision);
-        });
+  snapshots.forEach(({ p, prev, next }) => {
+    const targetPid = String(p.projectId || '');
+    if (!targetPid) return;
+    enqueuePolicySave(targetPid, async () => {
+      const rev = Number(p.revision || el.dataset.revision || 1);
+      try {
+        const res = await bridge('policy.save', { projectId: targetPid, policy: next, revision: rev });
+        if (res && Number.isFinite(Number(res.revision))) {
+          p.revision = Number(res.revision);
+          document.querySelectorAll('[data-action="set-policy"]').forEach((b) => {
+            if (b.dataset.project === targetPid) b.dataset.revision = String(p.revision);
+          });
+        }
+        if (JSON.stringify(p.policy) === JSON.stringify(next) && res && res.policy) {
+          p.policy = res.policy;
+        }
+        syncPageSig();
+      } catch (e) {
+        p.policy = prev;
+        toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
+        await refreshAndRender(true);
       }
-      // 仅在队列清空时回填后端 policy，避免旧请求响应覆盖后续乐观点击
-      if (JSON.stringify(entry.policy) === JSON.stringify(patchSnapshot) && res && res.policy) {
-        entry.policy = res.policy;
-      }
-      syncPageSig();
-    } catch (e) {
-      entry.policy = prevPolicy;
-      toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
-      await refreshAndRender(true);
-    }
+    });
   });
 }
 
@@ -1788,6 +1787,9 @@ async function toggleSetting(key, el) {
   state.cfg = Object.assign({}, state.cfg, { [key]: next });
   syncPageSig();
   await saveConfig({ [key]: next });
+  if (key === 'goalModeEnabled') {
+    bridge('settings.set', { goalModeEnabled: next }).catch(() => {});
+  }
   if (key === 'hotkeyEnabled') {
     if (!next) state.hotkeyRecording = false;
     try {
@@ -2041,6 +2043,43 @@ async function handleAction(action, el) {
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
+  document.addEventListener('contextmenu', (e) => {
+    const editable = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+    if (!editable) e.preventDefault();
+  });
+  document.addEventListener('dragstart', (e) => {
+    const editable = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+    if (!editable) e.preventDefault();
+  });
+  document.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('keydown', (e) => {
+    if (state.hotkeyRecording) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = (e.key || '').toLowerCase();
+    // 屏蔽浏览器默认快捷键与 DevTools
+    if (e.key === 'F3' || e.key === 'F7' || e.key === 'F12') {
+      e.preventDefault();
+      return;
+    }
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      return;
+    }
+    if (mod && e.shiftKey && (key === 'i' || key === 'j' || key === 'r')) {
+      e.preventDefault();
+      return;
+    }
+    if (mod && (key === 's' || key === 'p' || key === 'u' || key === 'r' || key === 'f' || key === 'g')) {
+      e.preventDefault();
+      return;
+    }
+    // 屏蔽 Ctrl + + / - / = / 0 误缩放
+    if (mod && (key === '+' || key === '-' || key === '=' || key === '0')) {
+      e.preventDefault();
+    }
+  });
   const titlebar = document.getElementById('titlebar');
   if (titlebar) {
     const isControl = (target) => Boolean(target && target.closest && target.closest('button, a, input, select, textarea'));
@@ -2268,7 +2307,7 @@ async function init() {
     state.cfg = {
       connectorName: 'Gemini Bridge', theme: 'auto', soundEnabled: true, taskDoneSound: true,
       autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: false, hotkey: 'Alt+Shift+G',
-      pasteDirectlyIntoGemini: true, autoApproveAll: false, contextLimitTokens: 256000,
+      pasteDirectlyIntoGemini: true, goalModeEnabled: false, autoApproveAll: false, contextLimitTokens: 256000,
       bridgeStateDir: '', currentProject: '', windowGeometry: '',
     };
   }

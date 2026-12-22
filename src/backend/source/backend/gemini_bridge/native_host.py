@@ -14,6 +14,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
+from .goal_engine import (
+    check_and_handle_tool_limit_pause,
+    clear_goal,
+    get_active_goal,
+    start_goal,
+    update_goal,
+)
 from .auto_memory import (
     delete_checkpoint_vault_item,
     delete_memory_vault_item,
@@ -29,6 +36,7 @@ from .settings import (
     auto_memory_enabled,
     checkpoint_dir,
     custom_memory_dir,
+    goal_mode_enabled,
     memory_dir,
     migrate_memory_files,
     read_json,
@@ -455,6 +463,23 @@ def dashboard(directory, store, instance, service):
                     "isDefault": is_def,
                 }
             )
+        from .settings import discover_gemini_mounted_folders
+
+        known_paths = {str(Path(item["path"]).resolve()).casefold() for item in projects if item.get("path")}
+        for folder in discover_gemini_mounted_folders():
+            key = str(folder).casefold()
+            if key in known_paths:
+                continue
+            projects.append(
+                {
+                    "id": folder.name or str(folder),
+                    "path": str(folder),
+                    "tasks": [],
+                    "isDefault": False,
+                    "source": "gemini_desktop",
+                }
+            )
+            known_paths.add(key)
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         projects, registry = [], "unavailable"
     if store:
@@ -478,6 +503,7 @@ def dashboard(directory, store, instance, service):
         "preferences": {
             "disableSessionTickets": tickets_disabled,
             "autoMemoryAnchor": mem_info["enabled"],
+            "goalModeEnabled": goal_mode_enabled(directory),
             "customMemoryDir": mem_info["customMemoryDir"],
         },
         "memoryInfo": mem_info,
@@ -507,6 +533,11 @@ def dispatch(request, directory=None):
         "memory.delete": {"id"},
         "memory.checkpoint_read": {"id"},
         "memory.checkpoint_delete": {"id"},
+        "goal.get": set(),
+        "goal.start": {"objective"},
+        "goal.update": set(),
+        "goal.clear": set(),
+        "goal.check_pause": {"text"},
         "ui.desktop_alert": {"title", "message"},
         "ui.desktop_alert_clear": set(),
         "ui.desktop_alert_consume_focus": set(),
@@ -550,7 +581,7 @@ def dispatch(request, directory=None):
     if op == "ui.browser_cookies_sync":
         fields[op] |= set(request) & {"batchId", "cookies"}
     if op == "settings.set":
-        allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "customMemoryDir"}
+        allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "goalModeEnabled", "customMemoryDir"}
         if not allowed_pref_keys:
             return error("invalid_request", "Missing preference field.")
         fields[op] |= allowed_pref_keys
@@ -564,6 +595,10 @@ def dispatch(request, directory=None):
         fields[op] |= set(request) & {"kind", "project", "tags", "refs", "id"}
     if op == "memory.checkpoint_read":
         fields[op] |= set(request) & {"maxChars"}
+    if op == "goal.start":
+        fields[op] |= set(request) & {"criteria", "maxTurns"}
+    if op == "goal.update":
+        fields[op] |= set(request) & {"completedStep", "nextHint", "status", "bumpTurn"}
     if op == "approvals.list" and "cursor" in request:
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
@@ -590,6 +625,11 @@ def dispatch(request, directory=None):
                 if type(auto_val) is not bool:
                     return error("invalid_request", "无效的自动防失忆设置值。")
                 updates["autoMemoryAnchor"] = auto_val
+            if "goalModeEnabled" in request:
+                goal_val = request.get("goalModeEnabled")
+                if type(goal_val) is not bool:
+                    return error("invalid_request", "无效的 Goal 模式设置值。")
+                updates["goalModeEnabled"] = goal_val
             if "customMemoryDir" in request:
                 raw_dir = request.get("customMemoryDir")
                 if not isinstance(raw_dir, str):
@@ -624,6 +664,7 @@ def dispatch(request, directory=None):
                 "disableSessionTickets": eff_disable,
                 "sessionTickets": not eff_disable,
                 "autoMemoryAnchor": mem_info["enabled"],
+                "goalModeEnabled": goal_mode_enabled(directory),
                 "customMemoryDir": mem_info["customMemoryDir"],
                 "memoryInfo": mem_info,
                 "migratedFiles": migrated_files,
@@ -710,6 +751,36 @@ def dispatch(request, directory=None):
             if not isinstance(cid, str) or not cid.strip():
                 return error("invalid_request", "无效的检查点 ID。")
             data = delete_checkpoint_vault_item(directory, cid)
+        elif op == "goal.get":
+            record = get_active_goal(directory)
+            data = {"hasGoal": record is not None, "goal": record}
+        elif op == "goal.start":
+            obj = request.get("objective")
+            if not isinstance(obj, str) or not obj.strip():
+                return error("invalid_request", "目标内容不能为空。")
+            max_turns = request.get("maxTurns", 15)
+            if isinstance(max_turns, bool) or not isinstance(max_turns, int):
+                return error("invalid_request", "maxTurns 必须为整数。")
+            data = start_goal(directory, obj, criteria=request.get("criteria"), max_turns=max_turns)
+        elif op == "goal.update":
+            bump = request.get("bumpTurn", False)
+            if type(bump) is not bool:
+                return error("invalid_request", "bumpTurn 必须为布尔值。")
+            record = update_goal(
+                directory,
+                completed_step=request.get("completedStep"),
+                next_hint=request.get("nextHint"),
+                status=request.get("status"),
+                bump_turn=bump,
+            )
+            data = {"hasGoal": record is not None, "goal": record}
+        elif op == "goal.clear":
+            data = clear_goal(directory)
+        elif op == "goal.check_pause":
+            txt = request.get("text")
+            if not isinstance(txt, str):
+                return error("invalid_request", "text 必须为字符串。")
+            data = check_and_handle_tool_limit_pause(directory, txt)
         elif op == "ui.desktop_alert":
             title_val = request.get("title")
             msg_val = request.get("message")

@@ -58,6 +58,51 @@ def auto_memory_enabled(directory=None, *, default: bool = False) -> bool:
     return bool(default)
 
 
+def discover_gemini_mounted_folders() -> list[Path]:
+    """Read-only discovery of folders linked in Gemini Desktop's connected_folders.json."""
+    if os.name != "nt":
+        return []
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app_data:
+        return []
+    cfg_path = Path(local_app_data) / "Gemini" / "connected_folders.json"
+    if not cfg_path.is_file():
+        return []
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(accounts, dict):
+        return []
+    seen: set[str] = set()
+    found: list[Path] = []
+    for acct in accounts.values():
+        mounted = acct.get("mounted") if isinstance(acct, dict) else None
+        if not isinstance(mounted, list):
+            continue
+        for raw in mounted:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                p = Path(raw.strip()).resolve()
+            except OSError:
+                continue
+            key = str(p).casefold()
+            if key in seen or not p.is_dir():
+                continue
+            seen.add(key)
+            found.append(p)
+    return found
+
+
+def goal_mode_enabled(directory=None, *, default: bool = False) -> bool:
+    prefs = read_preferences(directory)
+    if isinstance(prefs.get("goalModeEnabled"), bool):
+        return prefs["goalModeEnabled"]
+    return bool(default)
+
+
 def custom_memory_dir(directory=None) -> str:
     prefs = read_preferences(directory)
     val = prefs.get("customMemoryDir")

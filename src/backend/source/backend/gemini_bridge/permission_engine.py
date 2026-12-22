@@ -659,6 +659,11 @@ class Permissions:
                     project_root=proj_root,
                     project_id=scope.project,
                 )
+                from .goal_engine import goal_anchor_snippet
+
+                active_goal = goal_anchor_snippet(state_path)
+                if active_goal is not None:
+                    anchor = {**(anchor or {}), "active_goal": active_goal}
                 record_tool_activity(
                     state_path,
                     tool_name=name,

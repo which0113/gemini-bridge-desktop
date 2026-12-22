@@ -650,13 +650,24 @@ const handlers = {
     renderPermissionsPanel($("panel-permissions"), state, handlers);
 
     try {
+      const allPolicies = Array.isArray(state.dashboard?.policies) ? state.dashboard.policies : [];
       const saved = await saveProjectPolicy(
         state.selectedProjectId,
         state.policyDraft,
         state.policyRevision
       );
-      state.policyRevision = saved?.revision ?? state.policyRevision + 1;
       const savedPolicy = saved?.policy ?? state.policyDraft;
+      state.policyRevision = saved?.revision ?? state.policyRevision + 1;
+      // 统一权限：将相同策略同步保存到其他已登记项目，无需逐个配置
+      for (const entry of allPolicies) {
+        const pid = String(entry?.projectId || "");
+        if (!pid || pid === state.selectedProjectId) continue;
+        try {
+          await saveProjectPolicy(pid, savedPolicy, Number(entry?.revision || 1));
+        } catch (_) {
+          // 忽略单个项目同步失败，刷新后以后端为准
+        }
+      }
       state.policyBaseline = JSON.stringify(savedPolicy);
       state.policyDraft = JSON.parse(state.policyBaseline);
       state.policyDirty = false;

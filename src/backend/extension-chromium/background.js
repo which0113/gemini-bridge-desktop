@@ -3,6 +3,11 @@
 
 import {
   addWorkspace,
+  checkGoalPause,
+  clearGoal,
+  getActiveGoal,
+  startGoal,
+  updateGoal,
   applyRepoUpdate,
   cancelNote,
   chatTicket,
@@ -485,6 +490,21 @@ async function handleOperation(message, sender) {
       await saveCookieSyncMeta(meta);
       return { cleared: Boolean(res?.cleared), ...meta };
     }
+    case "goal.get":
+      return getActiveGoal();
+    case "goal.start":
+      return startGoal(message.objective, message.criteria ?? "", message.maxTurns ?? 15);
+    case "goal.update":
+      return updateGoal({
+        completedStep: message.completedStep,
+        nextHint: message.nextHint,
+        status: message.status,
+        bumpTurn: Boolean(message.bumpTurn),
+      });
+    case "goal.clear":
+      return clearGoal();
+    case "goal.check_pause":
+      return checkGoalPause(typeof message.text === "string" ? message.text : "");
     case "browser.cookies_status": {
       return syncBrowserCookiesPhase({ phase: "status" });
     }

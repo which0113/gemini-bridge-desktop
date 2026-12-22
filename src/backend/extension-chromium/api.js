@@ -298,6 +298,17 @@ async function request(op, fields = {}) {
 
 export const getDashboard = () => request("dashboard.get");
 
+export const getActiveGoal = () => request("goal.get");
+
+export const startGoal = (objective, criteria = "", maxTurns = 15) =>
+  request("goal.start", { objective, criteria, maxTurns });
+
+export const updateGoal = (fields = {}) => request("goal.update", fields);
+
+export const clearGoal = () => request("goal.clear");
+
+export const checkGoalPause = (text = "") => request("goal.check_pause", { text });
+
 export const saveProjectPolicy = (projectId, policy, revision) =>
   request("policy.save", { projectId, policy, revision });
 

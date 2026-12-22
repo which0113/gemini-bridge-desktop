@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .files import build_path_guard
 from .platform_files import validate_windows_path
+from .settings import discover_gemini_mounted_folders
 
 
 def find_git() -> str | None:
@@ -55,6 +56,31 @@ class Projects:
         self._snapshot = contextvars.ContextVar("project_registry_snapshot", default=None)
         self._config = json.loads(Path(config).read_text(encoding="utf-8"))
         self.guard, self.protected = build_path_guard(root, bridge)
+        self.sync_gemini_folders()
+
+    def sync_gemini_folders(self) -> int:
+        """Read-only merge of valid folders linked in Gemini Desktop into this registry."""
+        projects = self._config.setdefault("projects", {})
+        existing = {str(Path(spec["root"]).resolve()).casefold() for spec in projects.values() if isinstance(spec, dict) and spec.get("root")}
+        added = 0
+        for folder in discover_gemini_mounted_folders():
+            try:
+                guarded = self.guard(str(folder))
+            except (PermissionError, ValueError, OSError):
+                continue
+            key = str(guarded).casefold()
+            if key in existing:
+                continue
+            base_name = guarded.name or "gemini-folder"
+            pid = base_name
+            suffix = 2
+            while pid in projects:
+                pid = f"{base_name}-{suffix}"
+                suffix += 1
+            projects[pid] = {"root": str(guarded), "tasks": {}}
+            existing.add(key)
+            added += 1
+        return added
 
     @property
     def config(self):

@@ -4,31 +4,89 @@
   <meta charset="utf-8" />
   <title>同步浏览器 Cookies · Gemini Bridge</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f2f7;
+      --surface: #ffffff;
+      --border: #e5e5ea;
+      --ink: #1c1c1e;
+      --muted: #636368;
+      --accent: #007aff;
+      --accent-hover: #0062ce;
+      --accent-soft: #e5f1ff;
+      --accent-text: #0062ce;
+      --btn-bg: #e5e5ea;
+      --btn-hover: #d6d6dc;
+      --ok: #1f7a37;
+      --danger: #d70015;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #000000;
+        --surface: #1c1c1e;
+        --border: #2c2c2e;
+        --ink: #f5f5f7;
+        --muted: #98989d;
+        --accent: #0a84ff;
+        --accent-hover: #3f9eff;
+        --accent-soft: #102a44;
+        --accent-text: #4da3ff;
+        --btn-bg: #2c2c2e;
+        --btn-hover: #3a3a3c;
+        --ok: #32d74b;
+        --danger: #ff453a;
+        --shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+      }
+    }
     * { box-sizing: border-box; }
     body {
-      margin: 0; padding: 20px; font-family: "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-      background: #f6f8fc; color: #181d27;
+      margin: 0;
+      padding: 16px;
+      font-family: "Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
     }
+    .card, .warn, button { corner-shape: squircle; }
     .card {
-      background: #fff; border: 1px solid rgba(24, 29, 39, 0.12); border-radius: 14px;
-      padding: 18px 20px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
     }
-    h1 { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
-    p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.6; color: #526077; }
+    h1 { margin: 0 0 8px; font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
+    p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
     .warn {
-      padding: 8px 10px; border-radius: 8px; background: rgba(51, 103, 232, 0.08);
-      color: #24479b; font-size: 12px; line-height: 1.5; margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-size: 12px;
+      line-height: 1.5;
+      margin-bottom: 14px;
     }
-    .status { min-height: 20px; font-size: 12px; margin-bottom: 12px; color: #334155; }
-    .status.ok { color: #15803d; font-weight: 600; }
-    .status.err { color: #b91c1c; font-weight: 600; }
+    .warn code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .status { min-height: 20px; font-size: 12px; margin-bottom: 14px; color: var(--muted); }
+    .status.ok { color: var(--ok); font-weight: 600; }
+    .status.err { color: var(--danger); font-weight: 600; }
     .acts { display: flex; justify-content: flex-end; gap: 8px; }
     button {
-      border-radius: 8px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      border: none;
+      border-radius: 12px;
+      padding: 8px 15px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s ease, opacity 0.14s ease;
     }
-    .ghost { background: #fff; border: 1px solid #cbd5e1; color: #334155; }
-    .primary { background: #3367e8; border: 1px solid #3367e8; color: #fff; }
+    .ghost { background: var(--btn-bg); color: var(--ink); }
+    .ghost:hover:not(:disabled) { background: var(--btn-hover); }
+    .primary { background: var(--accent); color: #fff; }
+    .primary:hover:not(:disabled) { background: var(--accent-hover); }
     button:disabled { opacity: 0.55; cursor: wait; }
+    button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent); }
   </style>
 </head>
 <body>

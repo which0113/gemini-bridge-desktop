@@ -1070,24 +1070,6 @@ export function renderPermissionsPanel(container, state, handlers) {
   const isSaving = state.policySaveState === "saving";
   const controlsDisabled = isSaving;
 
-  if (dash.projects.length > 1) {
-    const projSelect = el("select", { id: "perm-proj-select" });
-    for (const p of dash.projects) {
-      const opt = el("option", { value: p.id, text: p.isDefault ? `${p.id}（默认）` : p.id });
-      if (p.id === state.selectedProjectId) opt.selected = true;
-      projSelect.append(opt);
-    }
-    projSelect.addEventListener("change", () => handlers.onSelectProject(projSelect.value));
-    container.append(
-      el("div", { class: "field-grid" }, [
-        el("div", { class: "field" }, [
-          el("label", { for: "perm-proj-select", text: "项目" }),
-          projSelect,
-        ]),
-      ])
-    );
-  }
-
   if (state.riskConfirm) {
     const req = state.riskConfirm;
     const box = el("section", { class: "risk-confirm", role: "alertdialog", "aria-label": "高风险确认" }, [
