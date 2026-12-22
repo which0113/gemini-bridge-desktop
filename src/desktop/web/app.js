@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.8', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.9', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -94,6 +94,7 @@ const state = {
   seenApprovalIds: new Set(),
   activeCallIds: new Set(),
   activeCallSince: 0,
+  lastTaskDoneId: null,
   memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '' },
   pageSig: '',
   navSig: '',
@@ -882,23 +883,28 @@ function handleApprovalNotifications() {
   if (state.booted && state.page !== 'approvals') toast('有新的本机操作待确认', 'warn', 2400);
 }
 
+const TASK_DONE_ACTIONS = new Set(['goal_finish', 'task_finish', 'task_done', 'complete_task']);
+
 function handleTaskDoneChime() {
-  const calls = (state.dashboard && state.dashboard.activeCalls) || [];
-  const ids = new Set(calls.map((c) => String(c.id || c.action || '')));
-  const now = Date.now();
-  if (ids.size) {
-    if (!state.activeCallIds.size) state.activeCallSince = now;
-    state.activeCallIds = ids;
+  const last = state.dashboard && state.dashboard.lastToolCall;
+  if (!last || !last.id) return;
+  const id = String(last.id);
+  // 首次轮询只记录基线，避免启动时误响
+  if (state.lastTaskDoneId === null) {
+    state.lastTaskDoneId = id;
     return;
   }
-  if (state.activeCallIds.size) {
-    const elapsed = now - state.activeCallSince;
-    state.activeCallIds = new Set();
-    state.activeCallSince = 0;
-    if (elapsed >= 2000 && state.approvals.length === 0 && state.cfg.taskDoneSound) {
-      playChime('done', state.cfg.soundVolume);
-      toast('本机工具任务已完成', 'ok', 2400);
-    }
+  if (id === state.lastTaskDoneId) return;
+  state.lastTaskDoneId = id;
+  const action = String(last.action || '').trim().toLowerCase();
+  const status = String(last.status || '').trim().toLowerCase();
+  if (
+    status === 'succeeded' &&
+    TASK_DONE_ACTIONS.has(action) &&
+    state.approvals.length === 0 &&
+    state.cfg.taskDoneSound
+  ) {
+    playChime('done', state.cfg.soundVolume);
   }
 }
 
@@ -921,7 +927,11 @@ async function pollTick() {
     state.booted = true;
     if (wasManual && manualKind === 'activity') state.activityRefreshing = false;
     renderNav();
-    renderPage(false);
+    if (wasManual && manualKind === 'activity' && state.page === 'overview' && updateActivityCardOnly()) {
+      syncPageSig();
+    } else {
+      renderPage(false);
+    }
     if (wasManual) {
       const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
       const detail = state.lastError || '本机服务未就绪';
@@ -939,7 +949,9 @@ async function pollTick() {
       if (state.page === 'overview') renderPage(false);
     }
     state.polling = false;
-    const interval = state.cfg.autoApproveAll ? 600 : (state.approvals.length ? 1000 : 1800);
+    const interval = state.cfg.autoApproveAll
+      ? 600
+      : (document.hidden ? 4500 : (state.approvals.length ? 1000 : 1800));
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(pollTick, interval);
   }
@@ -1040,9 +1052,9 @@ function pageSignature() {
       state.approvals.map((a) => a.id).join(','),
       (d.activeCalls || []).map((c) => c.id || c.action).join(','),
       state.activities.slice(0, 5).map((a) => `${a.id || a.seq}:${a.status}`).join(','),
-      state.selectedProjectId, mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
+      state.selectedProjectId, (d.lastToolCall && d.lastToolCall.projectId) || '', mi.memoryCount, state.cfg.pasteDirectlyIntoGemini, state.cfg.hotkeyEnabled,
       state.system.hotkey, state.system.hotkeyRegistered,
-      state.autoApprovedCount, state.lastPollHHMM, state.activityRefreshing,
+      state.autoApprovedCount, state.activityRefreshing,
     ].join('|');
   }
   if (state.page === 'approvals') {
@@ -1117,7 +1129,13 @@ function overviewHTML() {
   const mi = d.memoryInfo || {};
   const projects = d.projects || [];
   const proj = projects.find((p) => p.id === state.selectedProjectId) || projects.find((p) => p.isDefault) || projects[0];
-  const projName = (proj && proj.id) || '未登记项目';
+  const latestProject = String(
+    (d.activeCalls && d.activeCalls[0] && d.activeCalls[0].projectId) ||
+    (d.lastToolCall && d.lastToolCall.projectId) ||
+    (state.activities[0] && state.activities[0].projectId) ||
+    (proj && proj.id) ||
+    ''
+  ).trim();
   const active = d.activeCalls || [];
   const ready = svc.state === 'ready' && !state.lastError;
   const checking = !state.dashboard && !state.lastError;
@@ -1142,7 +1160,8 @@ function overviewHTML() {
   } else if (ready) {
     dotClass = '';
     title = '已连接';
-    footer = '';
+    footer = `当前项目：${latestProject || '无'}`;
+    footerCls = '';
   }
   const actions = `${!ready && !checking ? '<button type="button" class="btn secondary" data-action="manual-refresh" data-kind="reconnect">重新连接</button>' : ''}<button type="button" class="btn primary" data-action="paste-mention">粘贴到 Gemini</button>`;
   let approvalsPreview = '';
@@ -1151,16 +1170,7 @@ function overviewHTML() {
       approvalCardHTML(state.approvals[0]) +
       (state.approvals.length > 1 ? '<button type="button" class="btn tinted sm" data-page="approvals">查看全部待审批</button>' : '');
   }
-  const refreshButton = `<button type="button" class="btn ghost sm" data-action="manual-refresh" data-kind="activity"${state.activityRefreshing ? ' disabled' : ''}>刷新</button>`;
-  let activityHTML = '';
-  if (state.activityRefreshing) {
-    activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在刷新活动…</span></div></div>';
-  } else if (!state.activities.length) {
-    activityHTML = '<div class="card state-card" id="activityCard"><div class="state-loading"><span>暂无最近活动</span></div></div>';
-  } else {
-    const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
-    activityHTML = `<div class="card flush activity-card" id="activityCard">${rows}</div>`;
-  }
+  const activityHTML = activityCardHTML();
   return `${pageHeader('首页')}
     <div class="card status-card">
       <div class="status-top"><span class="status-dot ${dotClass}"></span><span class="status-title">${esc(title)}</span></div>
@@ -1173,9 +1183,29 @@ function overviewHTML() {
       <div class="tile"><div class="label">记忆</div><div class="value-row"><span class="value">${Number(mi.memoryCount || 0)}</span><span class="unit">条</span></div></div>
     </div>
     ${approvalsPreview}
-    <div class="section-title">最近活动<span class="spacer"></span>${refreshButton}</div>
+    <div class="section-title">最近活动</div>
     ${activityHTML}
     <div class="group-footer activity-note">在 Gemini 中调用本机工具后，记录会显示在这里。</div>`;
+}
+
+function activityCardHTML() {
+  if (state.activityRefreshing) {
+    return '<div class="card state-card" id="activityCard"><div class="state-loading"><span class="spinner" aria-hidden="true"></span><span>正在刷新活动…</span></div></div>';
+  }
+  if (!state.activities.length) {
+    return '<div class="card state-card" id="activityCard"><div class="state-loading"><span>暂无最近活动</span></div></div>';
+  }
+  const rows = state.activities.slice(0, 5).map((item) => activityRowHTML(item)).join('');
+  return `<div class="card flush activity-card" id="activityCard">${rows}</div>`;
+}
+
+function updateActivityCardOnly() {
+  const card = document.getElementById('activityCard');
+  if (!card) return false;
+  card.outerHTML = activityCardHTML();
+  const btn = document.querySelector('#page [data-action="manual-refresh"][data-kind="activity"]');
+  if (btn) btn.disabled = Boolean(state.activityRefreshing);
+  return true;
 }
 
 function activityRowHTML(item) {
@@ -1186,8 +1216,11 @@ function activityRowHTML(item) {
   const [stText, stCls] = map[st] || [st || '完成', 'muted'];
   const summary = flatten(item.summary || '');
   return `<div class="activity-row">
-    <div class="activity-top"><span class="mono activity-action">${esc(item.action || 'tool')}</span><span class="status-text ${stCls}">${esc(stText)}</span></div>
-    ${summary ? `<div class="activity-summary">${esc(snippet(summary, 110))}</div>` : ''}
+    <div class="activity-main">
+      <div class="mono activity-action">${esc(item.action || 'tool')}</div>
+      ${summary ? `<div class="activity-summary">${esc(snippet(summary, 110))}</div>` : ''}
+    </div>
+    <span class="status-text ${stCls}">${esc(stText)}</span>
   </div>`;
 }
 
@@ -1486,13 +1519,14 @@ async function injectProject(project, newChat) {
 
 function permissionsHTML() {
   const header = pageHeader('权限');
-  const autoOn = Boolean(state.cfg.autoApproveAll);
-  const policies = (state.dashboard && state.dashboard.policies) || [];
-  const projects = (state.dashboard && state.dashboard.projects) || [];
+  const d = state.dashboard || {};
+  const ready = Boolean(d.service && d.service.state === 'ready' && !state.lastError);
+  const autoOn = ready && Boolean(state.cfg.autoApproveAll);
+  const policies = d.policies || [];
   let html = header;
   html += `<div class="card auto-card">
     <div class="auto-title">完全自动审批</div>
-    <button type="button" class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"><span class="knob"></span></button>
+    <button type="button" class="switch ${autoOn ? 'on' : ''}" role="switch" aria-checked="${autoOn}" aria-label="完全自动审批" data-action="toggle-auto-approve"${ready ? '' : ' disabled'}><span class="knob"></span></button>
   </div>
   <div class="auto-meta-row">
     <div class="auto-count">本次运行已自动放行 ${Number(state.autoApprovedCount || 0)} 次</div>
@@ -1846,7 +1880,8 @@ async function handleAction(action, el) {
       if (kind === 'activity') {
         if (state.activityRefreshing) break;
         state.activityRefreshing = true;
-        renderPage(true);
+        if (!updateActivityCardOnly()) renderPage(true);
+        else syncPageSig();
         await manualRefresh('activity');
         break;
       }
@@ -1863,9 +1898,12 @@ async function handleAction(action, el) {
     case 'approve':
       await submitApproval(el.dataset.id, el.dataset.decision);
       break;
-    case 'toggle-auto-approve':
+    case 'toggle-auto-approve': {
+      const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
+      if (!ready) break;
       await setAutoApprove(!state.cfg.autoApproveAll, el);
       break;
+    }
     case 'reset-policies':
       await resetPolicies();
       break;
@@ -2281,6 +2319,7 @@ function bindEvents() {
       manualRefresh();
     }
   });
+  let maxSyncTimer = 0;
   window.addEventListener('resize', () => {
     if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
     state.resizeRaf = requestAnimationFrame(() => {
@@ -2288,8 +2327,9 @@ function bindEvents() {
       document.querySelectorAll('.seg').forEach((seg) => positionSegThumb(seg, true));
       const nav = document.getElementById('nav');
       if (nav) positionNavThumb(nav, true);
-      syncWindowMaximized();
     });
+    clearTimeout(maxSyncTimer);
+    maxSyncTimer = setTimeout(() => { syncWindowMaximized(); }, 120);
   });
   listen('navigate', (event) => {
     const page = typeof event.payload === 'string' ? event.payload : (event.payload && event.payload.page);
@@ -2315,6 +2355,7 @@ async function init() {
   await refreshSystemStatus();
   renderNav();
   renderPage(true);
+  bridge('settings.set', { goalModeEnabled: Boolean(state.cfg.goalModeEnabled) }).catch(() => {});
   await pollTick();
   if (state.cfg.autoCheckUpdates) setTimeout(() => { checkUpdate(false); }, 4000);
   setInterval(() => { if (state.cfg.autoCheckUpdates) checkUpdate(false); }, 6 * 3600 * 1000);

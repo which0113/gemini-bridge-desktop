@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.9] - 2026-12-22
+
+### Added
+- **Goal Mode browser auto-continue**: Added `goal_auto_continue.js` content script in the Chromium extension (`manifest.json`) to detect Gemini tool-call-limit pauses, call `goal.check_pause`, and automatically submit the continuation prompt (with deduplication and cooldown).
+
+### Changed
+- Aligned Recent Activity status labels (`成功`, `失败`, `已拒绝`, `执行中`) to uniform width/height and centered vertically across the full row; truncated tool names and summaries to a single line with ellipsis.
+- Updated Home "已连接" subtitle to display `当前项目：<name>` (or `当前项目：无` when none).
+- Removed the manual "刷新" button from the Home Recent Activity section.
+- Optimized fullscreen/maximized switching by removing `corner-shape: squircle` from `.main`, promoting `.scroll` to its own compositor layer, debouncing `syncWindowMaximized()` on resize, slowing background polling while hidden, and disabling `CalculateNativeWinOcclusion` / background throttling on both `main` and `tray-menu` WebView2 windows.
+
+### Fixed
+- Fixed `goal_engine.py` FastMCP tool registration failure (`NameError: name 'Field' is not defined`) caused by lazy `Field` import with `from __future__ import annotations`.
+- Fixed desktop-to-backend `goalModeEnabled` drift by syncing `goalModeEnabled` to `settings.set` on app startup (`init()`).
+- Fixed "任务完成时播放提示音" firing on every tool call instead of explicit task completion actions (`goal_finish`, `task_finish`, `task_done`, `complete_task`).
+- Fixed "完全自动审批" switch showing as ON while disconnected; it is now forced off and disabled when `!ready`.
+- Fixed `HRESULT(0x8007139F)` launch crash by matching `additionalBrowserArgs` across `main` and `tray-menu` windows.
+- Fixed full-page flicker on Home refresh by updating `#activityCard` in place and removing `lastPollHHMM` from the overview render signature.
+
 ## [0.5.8] - 2026-12-22
 
 ### Added
