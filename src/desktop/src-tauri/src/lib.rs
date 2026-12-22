@@ -109,7 +109,8 @@ impl AppConfig {
         if !matches!(self.context_limit_tokens, 128000 | 256000 | 1000000) {
             self.context_limit_tokens = 256000;
         }
-        self.bridge_state_dir = self.bridge_state_dir.trim().to_string();
+        let dir = self.bridge_state_dir.trim().to_string();
+        self.bridge_state_dir = if is_safe_state_dir(&dir) { dir } else { String::new() };
         self.current_project = self.current_project.trim().chars().take(64).collect();
         let geom = self.window_geometry.trim().to_string();
         self.window_geometry = if parse_geometry(&geom).is_some() { geom } else { String::new() };
@@ -241,7 +242,25 @@ impl RuntimeState {
     }
 }
 
+fn is_safe_state_dir(raw: &str) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    if raw.chars().any(|c| c.is_control() || matches!(c, '&' | '|' | '^' | '%' | '!' | '<' | '>' | '"')) {
+        return false;
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return false;
+    }
+    let p = Path::new(raw);
+    p.is_absolute()
+}
+
 fn spawn_native_host(state_dir: &Path) -> Result<Child, String> {
+    let dir_str = state_dir.to_string_lossy();
+    if !is_safe_state_dir(&dir_str) {
+        return Err("状态目录路径不合法或包含不支持的字符。".to_string());
+    }
     let host = state_dir.join("native-host.cmd");
     if !host.is_file() {
         return Err(format!("未找到本机 Native Host 入口：{}", host.display()));
@@ -447,7 +466,6 @@ mod win32 {
     pub const VK_V: u16 = 0x56;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
     pub const INFINITE: u32 = 0xFFFF_FFFF;
-    pub const ASFW_ANY: u32 = 0xFFFF_FFFF;
     pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
     pub const HTCAPTION: usize = 2;
 }
@@ -692,8 +710,16 @@ fn acquire_single_instance() -> bool {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
             if !wake.is_null() {
-                // 允许已运行实例把窗口切到前台
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                // 仅允许已运行的 Gemini Bridge 主窗口进程将自身切到前台
+                let title = to_wide("Gemini Bridge");
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    let mut target_pid: u32 = 0;
+                    GetWindowThreadProcessId(hwnd, &mut target_pid);
+                    if target_pid != 0 {
+                        let _ = AllowSetForegroundWindow(target_pid);
+                    }
+                }
                 SetEvent(wake);
                 CloseHandle(wake);
             } else {
@@ -1054,19 +1080,29 @@ fn copy_clipboard(text: String) -> Result<(), String> {
 #[tauri::command]
 fn open_external(target: String) -> Result<(), String> {
     let t = target.trim();
-    if t.is_empty() {
-        return Err("路径为空".into());
+    if t.is_empty() || t.chars().any(|c| c.is_control()) {
+        return Err("路径或地址无效".into());
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = if t.starts_with("http://") || t.starts_with("https://") {
+            if t.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')) {
+                return Err("网址包含非法字符".into());
+            }
             let mut c = Command::new("rundll32.exe");
             c.args(["url.dll,FileProtocolHandler", t]);
             c
         } else {
+            if t.starts_with("\\\\") || t.starts_with("//") {
+                return Err("不支持打开网络路径".into());
+            }
+            let p = Path::new(t);
+            if !p.is_dir() {
+                return Err("仅支持打开已存在的本地目录".into());
+            }
             let mut c = Command::new("explorer.exe");
-            c.arg(t);
+            c.arg(p);
             c
         };
         cmd.creation_flags(0x08000000);

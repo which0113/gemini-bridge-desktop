@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.3', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.4', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],

@@ -17,6 +17,7 @@ tools/cloudflared.log
 install/
 winsw-logs/
 state/
+config/GeminiBridgeMCPService.xml
 
 # Large tool binaries (53MB + 18MB) -- kept locally, not tracked in git.
 # Download instructions are in README.md ("tools/" section).

@@ -55,6 +55,8 @@ COOKIE_SYNC_FILE = "synced_cookies.json"
 COOKIE_META_FILE = "cookies_sync_meta.json"
 COOKIE_CLEAR_MARKER = "cookies_clear_marker.json"
 _COOKIE_BATCH_RE = re.compile(r"^[a-zA-Z0-9_-]{4,48}$")
+MAX_COOKIE_BATCH_BYTES = 16 * 1024 * 1024
+MAX_COOKIE_BATCH_COUNT = 12000
 _EXCLUDED_COOKIE_DOMAINS = (
     "google.com",
     "googleapis.com",
@@ -171,11 +173,20 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
             raise ValueError("Invalid cookies chunk.")
         if not batch_file.is_file():
             raise ValueError("Cookie sync batch not initialized.")
+        current_bytes = batch_file.stat().st_size
+        if current_bytes >= MAX_COOKIE_BATCH_BYTES:
+            raise ValueError("Cookie sync batch exceeded maximum size.")
         lines = []
+        added_bytes = 0
         for raw in raw_cookies:
             cleaned = _sanitize_cookie_item(raw)
             if cleaned is not None:
-                lines.append(json.dumps(cleaned, ensure_ascii=False))
+                line = json.dumps(cleaned, ensure_ascii=False)
+                line_bytes = len(line.encode("utf-8")) + 1
+                if current_bytes + added_bytes + line_bytes > MAX_COOKIE_BATCH_BYTES:
+                    raise ValueError("Cookie sync batch exceeded maximum size.")
+                lines.append(line)
+                added_bytes += line_bytes
         if lines:
             with batch_file.open("a", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
@@ -195,7 +206,7 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
                     cookies.append(item)
             except ValueError:
                 continue
-            if len(cookies) >= 12000:
+            if len(cookies) >= MAX_COOKIE_BATCH_COUNT:
                 break
         synced_at = time.time()
         payload = {"version": 1, "syncedAt": synced_at, "count": len(cookies), "cookies": cookies}
@@ -206,8 +217,21 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
             os.replace(tmp_path, target_path)
             meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
             try:
-                os.chmod(target_path, 0o600)
-            except OSError:
+                if os.name == "nt":
+                    user = os.environ.get("USERNAME", "").strip()
+                    if user:
+                        domain = os.environ.get("USERDOMAIN", "").strip()
+                        principal = f"{domain}\\{user}" if domain else user
+                        subprocess.run(
+                            ["icacls", str(target_path), "/inheritance:r", "/grant:r", f"{principal}:(R,W)"],
+                            capture_output=True,
+                            timeout=5,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            check=False,
+                        )
+                else:
+                    os.chmod(target_path, 0o600)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
         finally:
             try:

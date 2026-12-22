@@ -130,10 +130,28 @@ class _StatelessGetRejectMiddleware:
 class _McpTraceMiddleware:
     """纯 ASGI 追踪中间件：只记录 /mcp 的 HTTP 与 JSON-RPC 方法名和状态码（不缓冲 SSE、不记录令牌和参数）。"""
 
+    MAX_BODY_BYTES = 1024 * 1024
+    MAX_LOG_BYTES = 5 * 1024 * 1024
+
     def __init__(self, app, log_path: Path, server=None):
         self.server = server
         self.app = app
         self._log_path = log_path
+
+    @staticmethod
+    def _sanitize_label(value: object, max_len: int = 96) -> str:
+        text = "".join(ch if 32 <= ord(ch) < 127 or ord(ch) > 159 else " " for ch in str(value or ""))
+        return " ".join(text.split())[:max_len] or "?"
+
+    def _append_log(self, line: str) -> None:
+        try:
+            if self._log_path.is_file() and self._log_path.stat().st_size >= self.MAX_LOG_BYTES:
+                backup = self._log_path.with_name(self._log_path.name + ".1")
+                os.replace(self._log_path, backup)
+            with self._log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -142,33 +160,47 @@ class _McpTraceMiddleware:
         if not (path == "/mcp" or path.startswith("/mcp/") or path.startswith("/.well-known/") or path == "/token"):
             return await self.app(scope, receive, send)
 
-        method = scope.get("method", "")
+        method = self._sanitize_label(scope.get("method", ""), 16)
         rpc_label = "-"
         inner_receive = receive
         if method == "POST" and (path == "/mcp" or path.startswith("/mcp/")):
             chunks = []
+            buffered = 0
+            truncated = False
             while True:
                 msg = await receive()
                 if msg["type"] == "http.request":
-                    chunks.append(msg.get("body", b""))
+                    chunk = msg.get("body", b"")
+                    if buffered + len(chunk) > self.MAX_BODY_BYTES:
+                        truncated = True
+                        chunks.append(chunk)
+                        break
+                    chunks.append(chunk)
+                    buffered += len(chunk)
                     if not msg.get("more_body", False):
                         break
                 else:
                     break
             body = b"".join(chunks)
-            try:
-                parsed = json.loads(body.decode("utf-8", "replace"))
-                if isinstance(parsed, dict):
-                    mname = parsed.get("method") or "?"
-                    if mname == "initialize" and self.server is not None:
-                        self.server.instructions = server_instructions(state_path=self._log_path.parent)
-                    params = parsed.get("params")
-                    tname = params.get("name") if isinstance(params, dict) else None
-                    rpc_label = f"{mname}({tname})" if tname else str(mname)
-                elif isinstance(parsed, list):
-                    rpc_label = f"batch[{len(parsed)}]"
-            except Exception:
-                rpc_label = "non-json"
+            if truncated:
+                rpc_label = "oversized"
+            else:
+                try:
+                    parsed = json.loads(body.decode("utf-8", "replace"))
+                    if isinstance(parsed, dict):
+                        mname = self._sanitize_label(parsed.get("method") or "?", 64)
+                        if mname == "initialize" and self.server is not None:
+                            self.server.instructions = server_instructions(state_path=self._log_path.parent)
+                        params = parsed.get("params")
+                        tname = params.get("name") if isinstance(params, dict) else None
+                        if tname:
+                            rpc_label = f"{mname}({self._sanitize_label(tname, 64)})"
+                        else:
+                            rpc_label = mname
+                    elif isinstance(parsed, list):
+                        rpc_label = f"batch[{len(parsed)}]"
+                except Exception:
+                    rpc_label = "non-json"
 
             sent_body = False
 
@@ -176,7 +208,7 @@ class _McpTraceMiddleware:
                 nonlocal sent_body
                 if not sent_body:
                     sent_body = True
-                    return {"type": "http.request", "body": body, "more_body": False}
+                    return {"type": "http.request", "body": body, "more_body": truncated}
                 return await receive()
 
             inner_receive = replay_receive
@@ -195,14 +227,10 @@ class _McpTraceMiddleware:
         finally:
             ms = int((time.monotonic() - t0) * 1000)
             ts = time.strftime("%H:%M:%S")
-            safe_path = "/mcp/<secret>" if path.startswith("/mcp/") and len(path) > 10 else path
+            safe_path = "/mcp/<secret>" if path.startswith("/mcp/") and len(path) > 10 else self._sanitize_label(path, 96)
             line = f"[MCP {ts}] {method} {safe_path} rpc={rpc_label} -> {status} ({ms}ms)"
             print(line, flush=True)
-            try:
-                with self._log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
-            except OSError:
-                pass
+            self._append_log(line)
 
 
 class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
@@ -333,10 +361,12 @@ def build_app(
         })
 
     app = mcp.streamable_http_app()
+    # Starlette add_middleware 按 LIFO 逆序包裹：先加的在内层（后执行），后加的在外层（先执行）。
+    # 确保 _SecretUrlAuthMiddleware 在 _McpTraceMiddleware 之前拒绝未鉴权请求。
+    app.add_middleware(_McpTraceMiddleware, log_path=state / "mcp-trace.log", server=mcp._mcp_server)
     app.add_middleware(_StatelessGetRejectMiddleware)
     if auth_mode == "secret-url" and active_secret and secret_cid:
         app.add_middleware(_SecretUrlAuthMiddleware, secret=active_secret, connection_id=secret_cid)
-    app.add_middleware(_McpTraceMiddleware, log_path=state / "mcp-trace.log", server=mcp._mcp_server)
     permissions.attach(app)
     original_lifespan = app.router.lifespan_context
 

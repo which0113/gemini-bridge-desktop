@@ -1,6 +1,7 @@
 """SDAS123F-Plus exclusive update checker and safe self-updater (strictly pinned to SDAS123F/Gemini-Bridge)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -208,6 +209,7 @@ def check_plus_update(directory: Path, *, force: bool = False, fetcher=None) -> 
         or release.get("zipball_url")
         or f"https://github.com/{PLUS_REPO_SLUG}/archive/refs/tags/{tag}.zip"
     )
+    asset_digest = str((zip_asset or {}).get("digest") or "").strip().lower()
     _validate_download(download_url)
     payload = {
         "ok": True,
@@ -222,6 +224,7 @@ def check_plus_update(directory: Path, *, force: bool = False, fetcher=None) -> 
         "releaseUrl": html_url or RELEASES_PAGE_URL,
         "downloadUrl": download_url,
         "assetName": str((zip_asset or {}).get("name") or f"{tag}.zip"),
+        "assetDigest": asset_digest if asset_digest.startswith("sha256:") else "",
         "publishedAt": str(release.get("published_at") or ""),
         "notes": str(release.get("body") or "")[:1200],
         "checkedAt": now,
@@ -235,10 +238,12 @@ def check_plus_update(directory: Path, *, force: bool = False, fetcher=None) -> 
 
 def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     dest_resolved = dest_dir.resolve()
+    max_total_bytes = 8 * MAX_UPDATE_ZIP_BYTES
     with zipfile.ZipFile(zip_path, "r") as zf:
-        if sum(item.file_size for item in zf.infolist()) > 8 * MAX_UPDATE_ZIP_BYTES:
+        if sum(item.file_size for item in zf.infolist()) > max_total_bytes:
             raise ValueError("更新包解压体积超出限制。")
         seen = set()
+        entries = []
         for member in zf.infolist():
             parts = member.filename.rstrip("/").split("/")
             key = member.filename.rstrip("/").casefold()
@@ -249,7 +254,22 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             target = (dest_resolved / member.filename).resolve()
             if target != dest_resolved and not target.is_relative_to(dest_resolved):
                 raise ValueError(f"Unsafe zip entry path: {member.filename}")
-        zf.extractall(dest_resolved)
+            entries.append((member, target))
+        extracted_bytes = 0
+        for member, target in entries:
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, target.open("wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > max_total_bytes:
+                        raise ValueError("更新包实际解压体积超出限制，已中止。")
+                    dst.write(chunk)
 
 
 def _locate_payload_roots(unpacked_dir: Path) -> tuple[Path, Path | None]:
@@ -369,6 +389,13 @@ def apply_plus_update(
         tmp_dir = Path(tmp)
         zip_file = tmp_dir / "release.zip"
         (downloader or _download_bytes)(clean_url, zip_file)
+        cached = _metadata(directory / "update-cache.json")
+        expected_digest = str(cached.get("assetDigest") or "").strip().lower()
+        if cached.get("downloadUrl") == clean_url and expected_digest.startswith("sha256:"):
+            actual_hex = hashlib.sha256(zip_file.read_bytes()).hexdigest().lower()
+            expected_hex = expected_digest.split(":", 1)[1].strip()
+            if expected_hex and actual_hex != expected_hex:
+                raise ValueError("更新包 SHA-256 校验不匹配，已中止更新。")
         unpack_dir = tmp_dir / "unpacked"
         unpack_dir.mkdir()
         _safe_extract_zip(zip_file, unpack_dir)

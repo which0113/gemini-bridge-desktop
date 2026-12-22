@@ -63,7 +63,6 @@ def main():
                     {"hostname": args.host, "service": f"http://localhost:{args.port}"},
                     {"service": "http_status:404"},
                 ],
-                "originRequest": {"noTLSVerify": True},
             }
         },
     )

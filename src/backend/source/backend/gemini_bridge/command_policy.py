@@ -9,7 +9,18 @@ HIGH_RISK = {
     "bash", "sh", "dash", "zsh", "fish", "env", "eval", "exec", "source",
     "sudo", "su", "doas", "rm", "dd", "mkfs", "shutdown", "poweroff", "reboot",
     "kill", "pkill", "killall", "systemctl", "chmod", "chown", "curl", "wget",
+    "python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php", "lua",
 }
+
+_GIT_HIGH_RISK_SUBCOMMANDS = {"push", "config", "alias", "clean", "reset"}
+_GIT_HIGH_RISK_FLAGS = ("-c", "--exec-path", "--config-env")
+
+
+def _is_high_risk_git(words):
+    rest = words[1:]
+    if any(w in _GIT_HIGH_RISK_SUBCOMMANDS for w in rest):
+        return True
+    return any(w == flag or w.startswith(flag + "=") for w in rest for flag in _GIT_HIGH_RISK_FLAGS)
 
 
 WINDOWS_HIGH_RISK = set("""
@@ -17,6 +28,7 @@ pwsh powershell powershell_ise cmd del erase rd rmdir rm ri format diskpart reg 
 schtasks icacls cacls takeown iex invoke-expression invoke-command remove-item clear-content
 remove-itemproperty start-process saps start rundll32 regsvr32 wscript cscript mshta
 stop-computer restart-computer stop-process kill sp sc sc.exe bcdedit
+python python3 py node deno bun perl ruby php lua
 """.split())
 
 
@@ -35,7 +47,7 @@ def windows_prefix(command):
     if not words or not PREFIX.fullmatch(words[0]) or not command.lstrip().startswith(words[0]):
         return None
     name = words[0].lower().removesuffix(".exe")
-    if name in WINDOWS_HIGH_RISK | HIGH_RISK or (name == "git" and "push" in words[1:]):
+    if name in WINDOWS_HIGH_RISK | HIGH_RISK or (name == "git" and _is_high_risk_git(words)):
         return None
     return words[0]
 
@@ -53,7 +65,7 @@ def command_prefix(command):
         return None
     prefix = words[0]
     executable = prefix.casefold()
-    if executable in HIGH_RISK or executable.startswith("mkfs.") or (executable == "git" and "push" in words[1:]):
+    if executable in HIGH_RISK or executable.startswith("mkfs.") or (executable == "git" and _is_high_risk_git(words)):
         return None
     return prefix
 

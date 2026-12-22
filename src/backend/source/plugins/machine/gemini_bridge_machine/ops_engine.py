@@ -38,15 +38,26 @@ def _critical_protected_exact() -> set[Path]:
 
 
 def _critical_protected_subtrees() -> tuple[Path, ...]:
-    """禁止任何写入、修改、移动或删除的系统内核子树。"""
+    """禁止任何写入、修改、移动或删除的系统内核与敏感凭据子树。"""
+    home = Path.home().resolve(strict=False)
+    sensitive = (
+        home / ".ssh",
+        home / ".gnupg",
+        home / ".aws",
+        home / ".kube",
+    )
     if os.name == "nt":
         sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/") + "\\"
         return (
             Path(sys_drive, "Windows").resolve(strict=False),
+            Path(sys_drive, "Program Files").resolve(strict=False),
+            Path(sys_drive, "Program Files (x86)").resolve(strict=False),
+            Path(sys_drive, "ProgramData").resolve(strict=False),
             Path(sys_drive, "System Volume Information").resolve(strict=False),
             Path(sys_drive, "$Recycle.Bin").resolve(strict=False),
+            *sensitive,
         )
-    return (Path("/proc"), Path("/sys"), Path("/dev"))
+    return (Path("/proc"), Path("/sys"), Path("/dev"), *sensitive)
 
 
 def assert_mutable_path(raw: str, blocked_roots: tuple[Path, ...], *, allow_nonexistent: bool = False) -> Path:

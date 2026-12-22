@@ -151,7 +151,7 @@ def normalize_input_path(raw: str) -> Path:
     text = (raw or "").strip()
     if not text:
         raise ValueError("Path cannot be empty.")
-    expanded = os.path.expandvars(os.path.expanduser(text))
+    expanded = os.path.expanduser(text)
     p = Path(expanded)
     if not p.is_absolute():
         raise ValueError(f"Expected an absolute path, got: {raw!r}")
