@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.7] - 2026-12-22
+
+### Changed
+- Changed default `hotkeyEnabled` to `false` (global hotkey disabled by default, alongside `autoApproveAll: false`).
+- Removed trailing period from the hotkey modifier prompt (`请同时按住 Ctrl / Alt / Shift`).
+
+### Fixed
+- Prevented blue focus ring from stacking on top of red validation error rings for invalid inputs (e.g. Memory editor) and hotkey recorder error states.
+
 ## [0.5.6] - 2026-12-22
 
 ### Added

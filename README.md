@@ -121,7 +121,7 @@ Desktop configuration is stored at `%LOCALAPPDATA%\GeminiBridgeDesktop\config.js
 | `taskDoneSound` | `true` | Play chime on task completion |
 | `soundVolume` | `80` | Notification sound volume (`0`–`100`) |
 | `autoCheckUpdates` | `true` | Check GitHub Releases automatically |
-| `hotkeyEnabled` | `true` | Enable global hotkey registration |
+| `hotkeyEnabled` | `false` | Enable global hotkey registration |
 | `hotkey` | `"Alt+Shift+G"` | Global hotkey combination |
 | `pasteDirectlyIntoGemini` | `true` | Auto-paste into Gemini; when `false`, copy only |
 | `autoApproveAll` | `false` | Automatically approve incoming requests |

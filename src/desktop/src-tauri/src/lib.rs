@@ -74,7 +74,7 @@ impl Default for AppConfig {
             task_done_sound: true,
             auto_check_updates: true,
             sound_volume: 80,
-            hotkey_enabled: true,
+            hotkey_enabled: false,
             hotkey: HOTKEY_STRING.into(),
             paste_directly_into_gemini: true,
             auto_approve_all: false,

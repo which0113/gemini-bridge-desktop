@@ -179,7 +179,7 @@ button { cursor: pointer; }
 
 /* Keyboard focus ring — one consistent treatment across all controls */
 .nav-item:focus-visible,
-.input:focus-visible,
+.input:not(.invalid):focus-visible,
 .picker-btn:focus-visible,
 input[type="range"].slider:focus-visible {
   outline: none;
@@ -324,7 +324,9 @@ input[type="range"].slider:focus-visible {
 .hotkey-recorder:hover { background: var(--input-bg); }
 .hotkey-recorder:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .hotkey-recorder.recording { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.hotkey-recorder.error { border-color: var(--danger); color: var(--danger); }
+.hotkey-recorder.error,
+.hotkey-recorder.error:focus,
+.hotkey-recorder.error:focus-visible { border-color: var(--danger); color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .hotkey-recorder[disabled] { opacity: 0.5; pointer-events: none; }
 .picker-btn.project-picker { width: 212px; }
 
@@ -646,7 +648,9 @@ body.tray-window { display: block; background: transparent; padding: 14px; overf
 .form-field label { font-size: 11.5px; font-weight: 600; color: var(--muted); line-height: 1.35; }
 .req { color: var(--danger); margin-left: 2px; }
 .field-hint { font-size: 10.5px; color: var(--muted); line-height: 1.35; margin-top: 0; }
-.input.invalid { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.input.invalid,
+.input.invalid:focus,
+.input.invalid:focus-visible { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
 .form-error { color: var(--danger); font-size: 11.5px; margin-top: -4px; min-height: 16px; line-height: 1.4; }
 #mContent { height: 72px; min-height: 0; }

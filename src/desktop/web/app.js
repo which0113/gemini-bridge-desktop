@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.5.6', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.5.7', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -335,7 +335,7 @@ function keyEventToHotkey(e) {
   const token = codeToHotkeyKey(e.code);
   if (!token) return { combo: '', error: '不支持该按键，请换一个组合。' };
   if (!mods.length && !/^F([1-9]|1[0-9]|2[0-4])$/.test(token)) {
-    return { combo: '', error: '请同时按住 Ctrl / Alt / Shift。' };
+    return { combo: '', error: '请同时按住 Ctrl / Alt / Shift' };
   }
   return { combo: [...mods, token].join('+'), error: '' };
 }
@@ -2267,7 +2267,7 @@ async function init() {
   } catch (e) {
     state.cfg = {
       connectorName: 'Gemini Bridge', theme: 'auto', soundEnabled: true, taskDoneSound: true,
-      autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: true, hotkey: 'Alt+Shift+G',
+      autoCheckUpdates: true, soundVolume: 80, hotkeyEnabled: false, hotkey: 'Alt+Shift+G',
       pasteDirectlyIntoGemini: true, autoApproveAll: false, contextLimitTokens: 256000,
       bridgeStateDir: '', currentProject: '', windowGeometry: '',
     };
