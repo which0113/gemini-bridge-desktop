@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-23
+
+### Fixed
+- Fixed Goal Mode auto-continue stalls across both send paths:
+  - **Method C (`try_uia_send_to_gemini` in `src/desktop/src-tauri/src/lib.rs`)**: Prioritized matching the Gemini prompt editor (`ql-editor` / `rich-textarea` or `为 Gemini 输入提示` / `接着提问` / `Ask Gemini` / `Enter a prompt`) and excluded non-chat boxes (`在页面中查找`, `Find in page`, search/address inputs) so UIA no longer writes into Chromium's Ctrl+F bar; preferred visible send buttons and extended post-`SetValue` settle wait to `180ms`.
+  - **Method A (`paste_impl` in `src/desktop/src-tauri/src/lib.rs`)**: Added `AttachThreadInput` + `BringWindowToTop` before `SetForegroundWindow` and verified `GetForegroundWindow() == hwnd` prior to `SendInput` during `auto_send`, restoring the clipboard and returning an error instead of falsely reporting success (and burning the 5-retry budget) when foreground activation is blocked.
+
 ## [0.6.2] - 2026-12-23
 
 ### Fixed

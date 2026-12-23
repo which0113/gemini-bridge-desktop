@@ -79,7 +79,7 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **系统托盘**：左键切换窗口显隐；右键在托盘图标右上角紧贴弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、172×203px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
 - **全局热键**：默认 `Alt+Shift+G`；设置页可录制修改并按配置注册，注册失败时保留原热键；默认热键被占用时自动回退 `Alt+Shift+F9`；`GB_HOTKEY` 环境变量可锁定热键。
 - **关闭与几何**：关闭窗口时保存窗口几何（`WxH+X+Y`，物理像素）并隐藏到托盘；下次启动恢复并钳制到最小尺寸；托盘「退出」或设置页「退出应用」才真正退出并清理辅助进程。
-- **粘贴到 Gemini**：写入剪贴板并唤起 Gemini 输入框（Shift+Esc / Ctrl+Shift+O / Ctrl+V）；设置项「自动打开 Gemini」关闭时仅写入剪贴板。
+- **粘贴到 Gemini 与 Goal 自动续跑**：常规粘贴写入剪贴板并唤起 Gemini 输入框（`Shift+Esc` / `Ctrl+Shift+O` / `Ctrl+V`），设置项「自动打开 Gemini」关闭时仅写入剪贴板；Goal 自动续跑开启无障碍模式时优先通过 UIA 精准定位 Gemini 提示输入框（`ql-editor` / `为 Gemini 输入提示`，排除 `在页面中查找` 等非聊天框）后台写入并触发发送，回退方式 A 时通过 `AttachThreadInput` + `BringWindowToTop` 激活窗口并校验 `GetForegroundWindow() == hwnd` 后才发送按键（失败不消耗重试次数），同一停顿点每 3 分钟重试一次、最多 5 次。
 - **主题**：`auto` / `light` / `dark`；原生窗口主题与界面语义色板同步。
 - **软件更新**：启动后（若开启自动检查）与手动点击时请求 `https://api.github.com/repos/which0113/gemini-bridge-desktop/releases/latest`，发现新版本时打开下载页。
 

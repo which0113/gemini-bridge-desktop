@@ -437,6 +437,8 @@ mod win32 {
         pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
         pub fn GetForegroundWindow() -> HWND;
         pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+        pub fn BringWindowToTop(hwnd: HWND) -> BOOL;
+        pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: BOOL) -> BOOL;
         pub fn GetFocus() -> HWND;
         pub fn SetFocus(hwnd: HWND) -> HWND;
         pub fn ShowWindow(hwnd: HWND, cmd_show: i32) -> BOOL;
@@ -779,31 +781,48 @@ $condEdit = New-Object System.Windows.Automation.OrCondition(
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))
 )
 $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condEdit)
+$excludeEditRe = '在页面中查找|查找|搜索|地址栏|Find in page|Search|Address'
+$preferEditNameRe = '为\s*Gemini\s*输入提示|接着提问|输入提示|Ask Gemini|Enter a prompt'
+$preferEditClsRe = 'ql-editor|rich-textarea'
 $target = $null
+$fallback = $null
 for ($i = $edits.Count - 1; $i -ge 0; $i--) {
     $el = $edits.Item($i)
     if (-not $el.Current.IsEnabled) { continue }
+    $en = ([string]$el.Current.Name).Trim()
+    $cls = ([string]$el.Current.ClassName).Trim()
+    if ($en -match $excludeEditRe) { continue }
     $vp = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-        if (-not $vp.Current.IsReadOnly) { $target = $el; break }
+    if (-not $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { continue }
+    if ($vp.Current.IsReadOnly) { continue }
+    if ($cls -match $preferEditClsRe -or $en -match $preferEditNameRe) {
+        $target = $el
+        break
+    }
+    if ($null -eq $fallback -and -not $el.Current.IsOffscreen -and $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
+        $fallback = $el
     }
 }
+if ($null -eq $target) { $target = $fallback }
 if ($null -eq $target) { exit 4 }
 $vp = $null
 if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { exit 5 }
 $vp.SetValue($msg)
-Start-Sleep -Milliseconds 120
+Start-Sleep -Milliseconds 180
 $condBtn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
 $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
 $sendBtn = $null
+$sendBtnFallback = $null
 for ($i = $btns.Count - 1; $i -ge 0; $i--) {
     $b = $btns.Item($i)
     if (-not $b.Current.IsEnabled) { continue }
     $name = [string]$b.Current.Name
     if ($name -match '发送|Send' -and $name -notmatch '允许|拒绝|风险|权限|命令|Allow|Deny|Delete') {
-        $sendBtn = $b; break
+        if (-not $b.Current.IsOffscreen) { $sendBtn = $b; break }
+        if ($null -eq $sendBtnFallback) { $sendBtnFallback = $b }
     }
 }
+if ($null -eq $sendBtn) { $sendBtn = $sendBtnFallback }
 if ($null -eq $sendBtn) { exit 6 }
 $ip = $null
 if (-not $sendBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { exit 7 }
@@ -860,13 +879,36 @@ fn paste_impl(
     unsafe {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
+            std::thread::sleep(Duration::from_millis(60));
         }
         if prev_hwnd != hwnd {
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !prev_hwnd.is_null() {
+                GetWindowThreadProcessId(prev_hwnd, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_target = target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+            BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
-            std::thread::sleep(Duration::from_millis(80));
+            if attached_target {
+                AttachThreadInput(cur_tid, target_tid, 0);
+            }
+            if attached_fg {
+                AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         } else {
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+    if auto_send && unsafe { GetForegroundWindow() } != hwnd {
+        if let Some(orig) = saved_clipboard {
+            let _ = set_clipboard_text(&orig);
+        }
+        return Err("未能将 Gemini 窗口切到前台，已取消自动发送".into());
     }
     wait_modifiers_released(250);
     if new_chat {
