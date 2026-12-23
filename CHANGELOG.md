@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-23
+
+### Fixed
+- Fixed sidebar `.nav-thumb` initial width drift on first launch or cross-breakpoint resize by updating `positionNavThumb(..., true)` on `window.resize` and attaching a `ResizeObserver` to `#nav`.
+
 ## [0.6.1] - 2026-12-23
 
 ### Changed

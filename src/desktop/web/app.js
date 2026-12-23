@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.6.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.6.2', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -2809,10 +2809,15 @@ function bindEvents() {
     state.resizeRaf = requestAnimationFrame(() => {
       state.resizeRaf = 0;
       initSegs(document);
+      positionNavThumb(document.getElementById('nav'), true);
     });
     clearTimeout(maxSyncTimer);
     maxSyncTimer = setTimeout(() => { syncWindowMaximized(); }, 120);
   });
+  const navEl = document.getElementById('nav');
+  if (navEl && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => { positionNavThumb(navEl, true); }).observe(navEl);
+  }
   const focusScrollIfIdle = () => {
     requestAnimationFrame(() => {
       const active = document.activeElement;
