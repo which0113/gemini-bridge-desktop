@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.6.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.6.1', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -468,7 +468,7 @@ function openPickerMenu(anchor, options, value, onSelect, config = {}) {
   const showCheck = config.showCheck !== false;
   const checkSvg = '<svg class="check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.2 8.4 3.1 3.1 6.5-7"/></svg>';
   menu.innerHTML = options.map((o) =>
-    `<button type="button" class="picker-option" role="option" data-value="${esc(o.value)}" aria-selected="${o.value === value}"><span>${esc(o.label)}</span>${showCheck ? checkSvg : ''}</button>`).join('');
+    `<button type="button" class="picker-option" role="option" data-value="${esc(o.value)}" title="${esc(o.label)}" aria-selected="${o.value === value}"><span>${esc(o.label)}</span>${showCheck ? checkSvg : ''}</button>`).join('');
   document.body.appendChild(menu);
   const rect = anchor.getBoundingClientRect();
   const menuRect = menu.getBoundingClientRect();
@@ -489,13 +489,16 @@ function openPickerMenu(anchor, options, value, onSelect, config = {}) {
     anchor.focus();
   };
   const optionsEls = [...menu.querySelectorAll('.picker-option')];
-  const setActive = (el) => {
+  const markActive = (el) => {
     optionsEls.forEach((o) => o.classList.toggle('active', o === el));
+  };
+  const setActive = (el) => {
+    markActive(el);
     if (el) el.focus({ preventScroll: true });
   };
   optionsEls.forEach((opt) => {
     opt.addEventListener('click', () => finish(opt.dataset.value));
-    opt.addEventListener('mousemove', () => { if (document.activeElement !== opt) optionsEls.forEach((o) => o.classList.toggle('active', o === opt)); });
+    opt.addEventListener('pointerenter', () => markActive(opt));
   });
   const selected = optionsEls.find((o) => o.getAttribute('aria-selected') === 'true') || optionsEls[0];
   menu.addEventListener('keydown', (e) => {
@@ -711,7 +714,7 @@ function openMemoryEditor(rec) {
       </div>
       <div class="form-field">
         <label for="mContent">正文<span class="req" aria-hidden="true">*</span></label>
-        <textarea class="input" id="mContent" rows="4" required aria-required="true" autocomplete="off" spellcheck="false" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea>
+        <div class="textarea-wrap"><textarea class="input" id="mContent" rows="4" required aria-required="true" autocomplete="off" spellcheck="false" placeholder="规则、路径约定、踩坑结论…">${esc(rec ? rec.content : '')}</textarea></div>
       </div>
       <div class="form-grid">
         <div class="form-field">
@@ -735,7 +738,7 @@ function openMemoryEditor(rec) {
       </div>
       <div class="form-field">
         <label for="mRefs">关联文件路径（每行一个）</label>
-        <textarea class="input" id="mRefs" rows="2" autocomplete="off" spellcheck="false" placeholder="D://path//to//file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea>
+        <div class="textarea-wrap"><textarea class="input" id="mRefs" rows="2" autocomplete="off" spellcheck="false" placeholder="D://path//to//file">${esc(rec && Array.isArray(rec.refs) ? rec.refs.join('\n') : '')}</textarea></div>
       </div>
       <div class="form-error" id="mError" role="alert"></div>
     </div>
@@ -2004,7 +2007,7 @@ function settingsHTML() {
           <span class="inline-label" id="volumeLabel">${vol}%</span>
         </div>
       </div>
-      ${toggleRow('复制自动打开 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
+      ${toggleRow('自动打开 Gemini', 'pasteDirectlyIntoGemini', c.pasteDirectlyIntoGemini)}
       ${toggleRow('Goal 模式', 'goalModeEnabled', c.goalModeEnabled)}
       ${toggleRow('无障碍模式', 'goalBackgroundUia', c.goalBackgroundUia)}
     </div>
@@ -2558,11 +2561,7 @@ async function handleAction(action, el) {
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
-  document.addEventListener('contextmenu', (e) => {
-    const allow = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"], .main');
-    const hasSelection = Boolean(window.getSelection && window.getSelection().toString());
-    if (!allow && !hasSelection) e.preventDefault();
-  });
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('dragstart', (e) => {
     const editable = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
     if (!editable) e.preventDefault();

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Changed
+- Wrapped `corner-shape: squircle` in `@supports (corner-shape: squircle)` across desktop `styles.css` (including `.textarea-wrap`) while keeping concentric iOS border radii (`10/12/14/20/28px`).
+- Polished desktop UI spacing and controls (`src/desktop/web/`, `docs/ui-spec.md`, `src/desktop/README.md`): disabled default WebView2 right-click context menu globally; capped `.picker-menu` dropdown items with single-line ellipsis and `title` tooltips; aligned `#sideStatus`, list-card padding (`.policy-card`, `.card.tight`, `.card.flush`, `.update-card`), `.update-row`, and `.hotkey-recorder` (`min-width: 152px`); wrapped Memory modal `<textarea>` fields in `.textarea-wrap` so scrollbars never clip rounded borders or focus rings; renamed setting label to `自动打开 Gemini`.
+
+### Fixed
+- Fixed double-highlight in custom dropdown menus (`openPickerMenu` / `.picker-option`) by unifying `.active` state across `pointerenter` and keyboard navigation.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
@@ -17,15 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `prefers-reduced-transparency: reduce` fallbacks for `.topbar` and `.save-bar` in the Chromium extension.
 
 ### Changed
-- Removed `corner-shape: squircle` from desktop `styles.css` (confirmed via A/B test to cause brief WebView2 focus/multi-window switch stalls) while keeping concentric iOS border radii (`10/12/14/20/28px`).
+- Wrapped `corner-shape: squircle` in `@supports (corner-shape: squircle)` across desktop `styles.css` (including `.textarea-wrap`) and extension stylesheets while keeping concentric iOS border radii (`10/12/14/20/28px`).
 - Converted all 4 main tabs (`overview`, `approvals`, `memory`, `permissions`) to targeted in-place updates; `#activityCard` now updates row text in place without rebuilding the card shell, and `activity.list` is deferred until the window becomes visible (`180ms` after return).
 - Removed artificial Goal `maxTurns` auto-pause cap from `goal_engine.py` and strengthened `PERSISTENT EXECUTION RULE` in `service.py`.
 - Removed `.sidebar` cross-breakpoint width/padding transitions and `.scroll` `transform: translateZ(0)`; switched `resize` thumb updates to batched `initSegs(document)`.
-- Applied Apple HIG audit & spacing polish to desktop UI (`src/desktop/web/`): removed sidebar collapse button and disabled desktop Toasts globally; capped `.picker-menu` dropdown at 5 visible items (`max-height: 185px`); unified `.sidebar` / `.scroll` top padding (`18px`) and `.page-head` vertical centering (`37px` centerline across first tab, page title, and header actions across all breakpoints); aligned bottom-left `#sideStatus` dot and text with nav icon/label (`28.5px` / `47px`); unified button-group gaps (`10px`), toolbar (`12px`), block margins (`16px`), and dialog form spacing; reordered Memory page header (`新建记忆` left, `记忆文件夹` right) and matched equal-height `34px` toolbar controls (search input left, Segmented Control right).
+- Applied Apple HIG audit & spacing polish to desktop UI (`src/desktop/web/`): removed sidebar collapse button, disabled desktop Toasts and default WebView2 right-click context menu globally; capped `.picker-menu` dropdown at 5 visible items (`max-height: 185px`) with single-line ellipsis and `title` tooltips; unified `.sidebar` / `.scroll` top padding (`18px`) and `.page-head` vertical centering (`37px` centerline across first tab, page title, and header actions across all breakpoints); aligned bottom-left `#sideStatus` dot center (`28.5px`) with nav icon center and text left edge (`37px`) with nav icon right edge; unified horizontal (`20px`) and list-card vertical (`2px`) padding across `.policy-card`, `.card.tight`, `.card.flush`, and `.update-card` with vertically centered `.update-row`; adjusted `.hotkey-recorder` `min-width: 152px` to align with `212px` `.connector-input`; unified button-group gaps (`10px`), toolbar (`12px`), block margins (`16px`), and dialog form spacing; wrapped Memory modal `<textarea>` fields in `.textarea-wrap` so scrollbars never clip rounded borders or focus rings (eliminating empty `#mRefs` scrollbar); reordered Memory page header (`新建记忆` left, `记忆文件夹` right) with equal-height `34px` toolbar controls; renamed setting label to `自动打开 Gemini`.
 - Applied Apple HIG audit fixes to the Chromium extension (`src/backend/extension-chromium/`): fixed all WCAG `< 4.5:1` contrast failures in `style.css`, `cookie_sync.html`, and `bridge_overlay.js`; unified `bridge_overlay.js` palette with Side Panel iOS tokens; converted base/helper font sizes to `rem` and removed `10px`/`10.5px` micro-text; raised `.gb-prefix-del` hit target to `24×24px` and `.desktop-chip-btn`/`.desktop-seg-btn` to `min-height: 28px`; added `@media (prefers-contrast: more)` across all extension stylesheets and `prefers-reduced-motion` + `aria-live="polite"` in `cookie_sync.html`; localized `tunnel`/`serve` to `公网隧道`/`仅本机`; wrapped `corner-shape: squircle` in `@supports`.
 - Enabled SQLite `WAL` mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`) in `control_store.py` to eliminate read/write lock contention during active tool runs.
 
 ### Fixed
+- Fixed double-highlight in custom dropdown menus (`openPickerMenu` / `.picker-option`): removed independent `:hover` background and unified single `.active` state across `pointerenter` and keyboard navigation.
 - Fixed Goal auto-continue stall lockup (`checkGoalStall` in `app.js`): unlocks `goalNudgedKey` immediately on error with 15s backoff, and retries stalled goals after a 3-minute cooldown (up to 5 retries).
 - Hardened Gemini rest-reminder ("休息一下") auto-dismiss in both `goal_auto_continue.js` (added `isElementVisible()` for background/hidden tabs) and `lib.rs` (dialog-scoped UIA scan with `$unsafeRe` safety exclusion).
 - Fixed multi-window / Win+Tab click focus via `focus_webview_child` targeting `Chrome_RenderWidgetHostHWND` and `ensure_window_foreground` on unfocused clicks.

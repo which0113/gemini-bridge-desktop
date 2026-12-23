@@ -1,6 +1,6 @@
 [package]
 name = "gemini-bridge-desktop"
-version = "0.6.0"
+version = "0.6.1"
 description = "Gemini Bridge Desktop — Apple HIG style desktop companion (Tauri 2 + WebView2)"
 authors = ["which"]
 edition = "2021"
