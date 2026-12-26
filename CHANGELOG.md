@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-26
+
+### Added
+- **Service-owned Session-1 watcher (`gb_watcher.py` + `session_watcher.py`)**: `GeminiBridgeMCPService` now spawns and supervises a headless `gb_watcher.py` worker inside the active interactive desktop session via Win32 WTS APIs (`WTSGetActiveConsoleSessionId` → `WTSQueryUserToken` → `CreateProcessAsUserW`) bound to a Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so its lifecycle strictly tracks the service and keeps running even when the desktop UI is closed. Handles Goal stall auto-continue, safe rest-reminder ("休息一下") dismissal, and `Gemini 运行命令` auto-allow/deny.
+- **Standalone desktop dispatcher (`scripts/gb.py` + `scripts/gb.cmd`)**: One-way `gb.py send` CLI targeting Gemini Desktop with UIA-first background send and 64-bit-safe clipboard foreground fallback.
+
+### Changed
+- **UI decoupled from background automation**: `native_host.py` `settings.set` now accepts `goalBackgroundUia`, `geminiRunCommandPolicy`, and `connectorName` into shared `preferences.json`; desktop `app.js` syncs those preferences via `syncWatcherPrefs()` and no longer spawns `powershell.exe` or auto-sends Goal prompts from the UI process.
+
 ## [0.6.3] - 2026-12-23
 
 ### Fixed

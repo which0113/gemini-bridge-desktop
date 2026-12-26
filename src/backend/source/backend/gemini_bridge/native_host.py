@@ -612,7 +612,10 @@ def dispatch(request, directory=None):
     if op == "ui.browser_cookies_sync":
         fields[op] |= set(request) & {"batchId", "cookies"}
     if op == "settings.set":
-        allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "goalModeEnabled", "customMemoryDir"}
+        allowed_pref_keys = set(request) & {
+            "disableSessionTickets", "autoMemoryAnchor", "goalModeEnabled",
+            "goalBackgroundUia", "geminiRunCommandPolicy", "connectorName", "customMemoryDir",
+        }
         if not allowed_pref_keys:
             return error("invalid_request", "Missing preference field.")
         fields[op] |= allowed_pref_keys
@@ -662,6 +665,21 @@ def dispatch(request, directory=None):
                 if type(goal_val) is not bool:
                     return error("invalid_request", "无效的 Goal 模式设置值。")
                 updates["goalModeEnabled"] = goal_val
+            if "goalBackgroundUia" in request:
+                uia_val = request.get("goalBackgroundUia")
+                if type(uia_val) is not bool:
+                    return error("invalid_request", "无效的无障碍模式设置值。")
+                updates["goalBackgroundUia"] = uia_val
+            if "geminiRunCommandPolicy" in request:
+                pol_val = str(request.get("geminiRunCommandPolicy") or "").strip().lower()
+                if pol_val not in ("allow", "ask", "deny"):
+                    return error("invalid_request", "无效的运行命令策略值。")
+                updates["geminiRunCommandPolicy"] = pol_val
+            if "connectorName" in request:
+                cname_val = request.get("connectorName")
+                if not isinstance(cname_val, str):
+                    return error("invalid_request", "连接器名称必须是字符串。")
+                updates["connectorName"] = cname_val.strip().lstrip("@")[:80] or "Gemini Bridge"
             if "customMemoryDir" in request:
                 raw_dir = request.get("customMemoryDir")
                 if not isinstance(raw_dir, str):

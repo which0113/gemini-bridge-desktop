@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.6.3', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.6.4', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -546,8 +546,25 @@ function applyTheme() {
 }
 let _configQueue = Promise.resolve();
 let _configPending = 0;
+function syncWatcherPrefs(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const out = {};
+  if (typeof patch.goalModeEnabled === 'boolean') out.goalModeEnabled = patch.goalModeEnabled;
+  if (typeof patch.goalBackgroundUia === 'boolean') out.goalBackgroundUia = patch.goalBackgroundUia;
+  if (typeof patch.geminiRunCommandPolicy === 'string') {
+    const pol = patch.geminiRunCommandPolicy.trim().toLowerCase();
+    if (pol === 'allow' || pol === 'ask' || pol === 'deny') out.geminiRunCommandPolicy = pol;
+  }
+  if (typeof patch.connectorName === 'string' && patch.connectorName.trim()) {
+    out.connectorName = patch.connectorName.trim();
+  }
+  if (Object.keys(out).length) {
+    bridge('settings.set', out).catch(() => {});
+  }
+}
 async function saveConfig(patch) {
   state.cfg = Object.assign({}, state.cfg, patch);
+  syncWatcherPrefs(patch);
   _configPending++;
   const run = async () => {
     const merged = Object.assign({}, state.cfg);
@@ -955,7 +972,6 @@ async function fetchBackend() {
   handleApprovalNotifications();
   handleTaskDoneChime();
   await checkGoalStall(dash, svc.state === 'ready');
-  checkGeminiRunCommandAutoAllow();
 }
 
 function geminiRunCmdPolicy() {
@@ -964,19 +980,10 @@ function geminiRunCmdPolicy() {
   return state.cfg && state.cfg.autoAllowGeminiRunCommand ? 'allow' : 'ask';
 }
 
-function checkGeminiRunCommandAutoAllow() {
-  const pol = geminiRunCmdPolicy();
-  if (pol === 'ask' || state.runCmdChecking) return;
-  const now = Date.now();
-  if (now - state.runCmdCheckAt < 2500) return;
-  state.runCmdCheckAt = now;
-  state.runCmdChecking = true;
-  invoke('auto_allow_gemini_run_command', { decision: pol })
-    .then((clicked) => {
-      if (clicked && pol === 'allow') state.autoApprovedCount += 1;
-    })
-    .catch(() => {})
-    .finally(() => { state.runCmdChecking = false; });
+function checkGoalStallPromptOnly() {
+  // Goal auto-continue, rest-dialog dismissal, and Gemini Run Command auto-allow
+  // are executed by the service-managed Session-1 watcher (gb_watcher.py).
+  // The desktop UI only observes goal state to display the manual button.
 }
 
 function buildGoalContinuePrompt(goal) {
@@ -1013,57 +1020,7 @@ async function checkGoalStall(dash, ready) {
   const lastTool = dash && dash.lastToolCall;
   const lastTs = (lastTool && lastTool.createdAt ? Date.parse(lastTool.createdAt) : 0) || (Number(goal.updatedAt || 0) * 1000);
   const idleMs = lastTs ? (now - lastTs) : 0;
-  const stalled = idleMs >= 120000;
-  state.goalStalled = stalled;
-  if (!stalled) return;
-  if (state.goalAutoSending || now < state.goalFailBackoffUntil) return;
-  const key = `${goal.goalId}:${goal.turnCount || 0}:${lastTs}`;
-  const RETRY_COOLDOWN_MS = 180000;
-  const MAX_RETRIES = 5;
-  if (key !== state.goalNudgedKey) {
-    state.goalNudgedKey = '';
-    state.goalNudgedAt = 0;
-    state.goalNudgedCount = 0;
-  } else if (state.goalNudgedCount >= MAX_RETRIES || (now - state.goalNudgedAt) < RETRY_COOLDOWN_MS) {
-    return;
-  }
-  // 若用户正在本软件输入框中编辑或弹窗打开，暂缓自动切窗发送
-  const activeTag = document.activeElement && document.activeElement.tagName;
-  if (!document.hidden && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || state.modalMode)) return;
-  const prompt = buildGoalContinuePrompt(goal);
-  if (!prompt) return;
-  state.goalAutoSending = true;
-  try {
-    const res = await invoke('paste_to_gemini', {
-      text: prompt,
-      newChat: false,
-      paste: true,
-      autoSend: true,
-      requireIdle: true,
-      restorePrev: true,
-      useUia: Boolean(state.cfg.goalBackgroundUia),
-    });
-    if (String(res || '').includes('暂缓')) {
-      // 用户正在操作键鼠：不记为已处理，等空闲后再自动发送
-      state.goalNudgedKey = '';
-    } else {
-      state.goalNudgedKey = key;
-      state.goalNudgedAt = Date.now();
-      state.goalNudgedCount += 1;
-      state.goalStalled = false;
-      if (state.cfg.soundEnabled) playChime('normal', state.cfg.soundVolume);
-      invoke('notify_if_hidden', {
-        title: 'Goal 模式自动续跑',
-        body: snippet(goal.objective || '已自动发送续跑指令', 64),
-      }).catch(() => {});
-    }
-  } catch (_) {
-    // 发送异常时立刻解锁，15 秒退避后允许自动重试
-    state.goalNudgedKey = '';
-    state.goalFailBackoffUntil = Date.now() + 15000;
-  } finally {
-    state.goalAutoSending = false;
-  }
+  state.goalStalled = idleMs >= 120000;
 }
 
 function handleApprovalNotifications() {
@@ -2879,7 +2836,7 @@ async function init() {
   await refreshSystemStatus();
   renderNav();
   renderPage(true);
-  bridge('settings.set', { goalModeEnabled: Boolean(state.cfg.goalModeEnabled) }).catch(() => {});
+  syncWatcherPrefs(state.cfg);
   await pollTick();
   if (state.cfg.autoCheckUpdates) setTimeout(() => { checkUpdate(false); }, 4000);
   setInterval(() => { if (state.cfg.autoCheckUpdates) checkUpdate(false); }, 6 * 3600 * 1000);

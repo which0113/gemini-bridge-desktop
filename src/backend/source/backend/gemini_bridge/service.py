@@ -414,13 +414,18 @@ def build_app(
                     logging.getLogger(__name__).exception("Periodic cleanup failed")
             await asyncio.sleep(300)
 
+    from .session_watcher import SessionWatcherSupervisor
+    watcher = SessionWatcherSupervisor(state)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         async with original_lifespan(app) as value, admin.listen():
             cleanup_task = asyncio.create_task(cleanup())
+            watcher.start()
             try:
                 yield value
             finally:
+                watcher.stop()
                 cleanup_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await cleanup_task
