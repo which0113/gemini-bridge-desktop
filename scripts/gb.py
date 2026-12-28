@@ -122,6 +122,7 @@ if ($null -ne $modeBtn) {
         if ($opened) {
             Start-Sleep -Milliseconds 220
             $condItem = New-Object System.Windows.Automation.OrCondition(
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton)),
                 (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
                 (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
                 (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
@@ -142,10 +143,10 @@ if ($null -ne $modeBtn) {
                 $nsp = $null
                 if ($neonItem.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$nip)) {
                     $nip.Invoke()
-                    Start-Sleep -Milliseconds 220
+                    Start-Sleep -Milliseconds 350
                 } elseif ($neonItem.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$nsp)) {
                     $nsp.Select()
-                    Start-Sleep -Milliseconds 220
+                    Start-Sleep -Milliseconds 350
                 }
             }
         }
@@ -185,22 +186,23 @@ if ($null -eq $target) { exit 4 }
 $vp = $null
 if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { exit 5 }
 $vp.SetValue($msg)
-Start-Sleep -Milliseconds 180
-
 $condBtn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
 $sendBtn = $null
-$sendBtnFallback = $null
-for ($i = $btns.Count - 1; $i -ge 0; $i--) {
-    $b = $btns.Item($i)
-    if (-not $b.Current.IsEnabled) { continue }
-    $name = [string]$b.Current.Name
-    if ($name -match '发送|Send' -and $name -notmatch '允许|拒绝|风险|权限|命令|Allow|Deny|Delete') {
-        if (-not $b.Current.IsOffscreen) { $sendBtn = $b; break }
-        if ($null -eq $sendBtnFallback) { $sendBtnFallback = $b }
+for ($attempt = 0; $attempt -lt 10 -and $null -eq $sendBtn; $attempt++) {
+    Start-Sleep -Milliseconds 150
+    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+    $sendBtnFallback = $null
+    for ($i = $btns.Count - 1; $i -ge 0; $i--) {
+        $b = $btns.Item($i)
+        if (-not $b.Current.IsEnabled) { continue }
+        $name = [string]$b.Current.Name
+        if ($name -match '发送|Send' -and $name -notmatch '允许|拒绝|风险|权限|命令|Allow|Deny|Delete') {
+            if (-not $b.Current.IsOffscreen) { $sendBtn = $b; break }
+            if ($null -eq $sendBtnFallback) { $sendBtnFallback = $b }
+        }
     }
+    if ($null -eq $sendBtn) { $sendBtn = $sendBtnFallback }
 }
-if ($null -eq $sendBtn) { $sendBtn = $sendBtnFallback }
 if ($null -eq $sendBtn) { exit 6 }
 $ip = $null
 if (-not $sendBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { exit 7 }

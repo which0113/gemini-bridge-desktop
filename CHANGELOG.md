@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-28
+
+### Fixed
+- **Fix Neon model selection in Gemini Desktop UIA tree**: Added `ControlType::RadioButton` to the mode-picker menu item search across `gb_watcher.py`, `scripts/gb.py`, and desktop `lib.rs` (Gemini Desktop renders `Helium` / `Neon` / `Carbon` options as `RadioButton` elements).
+- **Reliable Send button click after switching models**: Increased post-selection settle wait from `220ms` to `350ms` and replaced the single Send-button lookup with a `10 × 150ms` polling loop (`1.5s` max) across `gb_watcher.py`, `scripts/gb.py`, and desktop `lib.rs`.
+
 ## [0.6.7] - 2026-12-28
 
 ### Fixed
