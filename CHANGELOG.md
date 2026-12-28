@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-28
+
+### Added
+- **Auto-verify Neon model before UIA send**: Added model picker check (`input-area-switch` / `打开模式选择器`) across `gb_watcher.py`, `scripts/gb.py`, and desktop `lib.rs` (`try_uia_send_to_gemini`) so every UIA-sent message automatically switches Gemini back to **Neon** (`更深入的分析`) if it drifted to Helium.
+
 ## [0.6.4] - 2026-12-26
 
 ### Added

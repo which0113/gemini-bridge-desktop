@@ -776,6 +776,66 @@ for ($d = $dlgs.Count - 1; $d -ge 0 -and -not $dismissed; $d--) {
         }
     }
 }
+# Ensure model selector is set to Neon before sending (Gemini occasionally switches to Helium).
+$pickerBtns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtnAll)
+$modeBtn = $null
+for ($i = $pickerBtns.Count - 1; $i -ge 0; $i--) {
+    $b = $pickerBtns.Item($i)
+    if (-not $b.Current.IsEnabled) { continue }
+    $cls = [string]$b.Current.ClassName
+    $nm = ([string]$b.Current.Name).Trim()
+    if ($cls -match 'input-area-switch' -or $nm -match '打开模式选择器|mode picker|Switch model') {
+        $modeBtn = $b
+        break
+    }
+}
+if ($null -ne $modeBtn) {
+    $curModeName = ([string]$modeBtn.Current.Name).Trim()
+    if ($curModeName -notmatch '(?i)\bNeon\b') {
+        $opened = $false
+        $ep = $null
+        if ($modeBtn.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ep)) {
+            $ep.Expand()
+            $opened = $true
+        } else {
+            $mip = $null
+            if ($modeBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$mip)) {
+                $mip.Invoke()
+                $opened = $true
+            }
+        }
+        if ($opened) {
+            Start-Sleep -Milliseconds 220
+            $condItem = New-Object System.Windows.Automation.OrCondition(
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
+            )
+            $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condItem)
+            $neonItem = $null
+            for ($i = $items.Count - 1; $i -ge 0; $i--) {
+                $it = $items.Item($i)
+                if (-not $it.Current.IsEnabled) { continue }
+                $inm = ([string]$it.Current.Name).Trim()
+                if ($inm -match '(?i)\bNeon\b|更深入的分析' -and $inm -notmatch '打开模式选择器|Helium|Carbon') {
+                    $neonItem = $it
+                    break
+                }
+            }
+            if ($null -ne $neonItem) {
+                $nip = $null
+                $nsp = $null
+                if ($neonItem.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$nip)) {
+                    $nip.Invoke()
+                    Start-Sleep -Milliseconds 220
+                } elseif ($neonItem.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$nsp)) {
+                    $nsp.Select()
+                    Start-Sleep -Milliseconds 220
+                }
+            }
+        }
+    }
+}
 $condEdit = New-Object System.Windows.Automation.OrCondition(
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))
