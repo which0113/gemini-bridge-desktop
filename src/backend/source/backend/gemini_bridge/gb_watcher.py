@@ -562,8 +562,57 @@ def run_uia_scan(hwnd: int, dismiss_rest: bool, run_cmd_policy: str) -> str:
         return ""
 
 
-def try_uia_send(hwnd: int, text: str) -> bool:
+def _bind_focus_apis():
     user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    return user32, kernel32
+
+
+def _activate_hwnd(target_hwnd: int, prev_hwnd: Optional[int] = None) -> bool:
+    if not target_hwnd:
+        return False
+    user32, kernel32 = _bind_focus_apis()
+    if prev_hwnd is None:
+        prev_hwnd = user32.GetForegroundWindow()
+    if user32.IsIconic(target_hwnd):
+        user32.ShowWindow(target_hwnd, SW_RESTORE)
+        time.sleep(0.04)
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
+    target_tid = user32.GetWindowThreadProcessId(target_hwnd, None)
+    attached_fg = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
+    attached_target = bool(
+        target_tid and target_tid != cur_tid and target_tid != fg_tid and user32.AttachThreadInput(cur_tid, target_tid, True)
+    )
+    try:
+        user32.BringWindowToTop(target_hwnd)
+        user32.SetForegroundWindow(target_hwnd)
+    finally:
+        if attached_target:
+            user32.AttachThreadInput(cur_tid, target_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    return user32.GetForegroundWindow() == target_hwnd
+
+
+def try_uia_send(hwnd: int, text: str) -> bool:
+    user32, _ = _bind_focus_apis()
     prev_hwnd = user32.GetForegroundWindow()
     env = os.environ.copy()
     env["GB_HWND"] = str(hwnd)
@@ -582,36 +631,27 @@ def try_uia_send(hwnd: int, text: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     finally:
-        if prev_hwnd and prev_hwnd != hwnd and user32.GetForegroundWindow() == hwnd:
-            user32.SetForegroundWindow(prev_hwnd)
+        if prev_hwnd and int(prev_hwnd) != int(hwnd):
+            fg = user32.GetForegroundWindow()
+            if fg and int(fg) == int(hwnd):
+                _activate_hwnd(int(prev_hwnd), int(fg))
+            else:
+                time.sleep(0.12)
+                fg2 = user32.GetForegroundWindow()
+                if fg2 and int(fg2) == int(hwnd):
+                    _activate_hwnd(int(prev_hwnd), int(fg2))
 
 
 def foreground_send(hwnd: int, text: str) -> str:
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32, _ = _bind_focus_apis()
     if user_idle_ms() < USER_IDLE_THRESHOLD_MS:
         return "busy"
     saved_clip = get_clipboard_text()
     if not set_clipboard_text(text):
         return "clipboard_failed"
     prev_hwnd = user32.GetForegroundWindow()
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, SW_RESTORE)
-        time.sleep(0.06)
     if prev_hwnd != hwnd:
-        cur_tid = kernel32.GetCurrentThreadId()
-        fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
-        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
-        attached_fg = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
-        attached_target = bool(
-            target_tid and target_tid != cur_tid and target_tid != fg_tid and user32.AttachThreadInput(cur_tid, target_tid, True)
-        )
-        user32.BringWindowToTop(hwnd)
-        user32.SetForegroundWindow(hwnd)
-        if attached_target:
-            user32.AttachThreadInput(cur_tid, target_tid, False)
-        if attached_fg:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
+        _activate_hwnd(hwnd, prev_hwnd)
         time.sleep(0.10)
     else:
         time.sleep(0.03)
@@ -630,8 +670,8 @@ def foreground_send(hwnd: int, text: str) -> str:
     if saved_clip is not None:
         time.sleep(0.12)
         set_clipboard_text(saved_clip)
-    if prev_hwnd and prev_hwnd != hwnd:
-        user32.SetForegroundWindow(prev_hwnd)
+    if prev_hwnd and int(prev_hwnd) != int(hwnd):
+        _activate_hwnd(int(prev_hwnd), int(hwnd))
     return "sent" if pasted else "sendinput_failed"
 
 

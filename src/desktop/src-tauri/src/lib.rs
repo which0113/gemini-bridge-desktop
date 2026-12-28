@@ -899,8 +899,30 @@ exit 0
         .stderr(Stdio::null())
         .status();
     unsafe {
-        if !prev_hwnd.is_null() && prev_hwnd != hwnd && win32::GetForegroundWindow() == hwnd {
+        let should_restore = if !prev_hwnd.is_null() && prev_hwnd != hwnd {
+            if win32::GetForegroundWindow() == hwnd {
+                true
+            } else {
+                std::thread::sleep(Duration::from_millis(120));
+                win32::GetForegroundWindow() == hwnd
+            }
+        } else {
+            false
+        };
+        if should_restore {
+            let cur_tid = win32::GetCurrentThreadId();
+            let fg_tid = win32::GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+            let prev_tid = win32::GetWindowThreadProcessId(prev_hwnd, std::ptr::null_mut());
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && win32::AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_prev = prev_tid != 0 && prev_tid != cur_tid && prev_tid != fg_tid && win32::AttachThreadInput(cur_tid, prev_tid, 1) != 0;
+            win32::BringWindowToTop(prev_hwnd);
             win32::SetForegroundWindow(prev_hwnd);
+            if attached_prev {
+                win32::AttachThreadInput(cur_tid, prev_tid, 0);
+            }
+            if attached_fg {
+                win32::AttachThreadInput(cur_tid, fg_tid, 0);
+            }
         }
     }
     matches!(out, Ok(s) if s.success())

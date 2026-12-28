@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-28
+
+### Fixed
+- **Reliable foreground window restore (`prev_hwnd`)**: Added explicit 64-bit Win32 `argtypes`/`restype`, `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`, and a `120ms` delayed re-check in `try_uia_send` and `foreground_send` across `gb_watcher.py`, `scripts/gb.py`, and desktop `lib.rs`.
+
 ## [0.6.6] - 2026-12-28
 
 ### Fixed
