@@ -889,6 +889,7 @@ if (-not $sendBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]
 $ip.Invoke()
 exit 0
 "#;
+    let prev_hwnd = unsafe { win32::GetForegroundWindow() };
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", PS_SCRIPT])
         .env("GB_HWND", (hwnd as isize).to_string())
@@ -897,6 +898,11 @@ exit 0
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    unsafe {
+        if !prev_hwnd.is_null() && prev_hwnd != hwnd && win32::GetForegroundWindow() == hwnd {
+            win32::SetForegroundWindow(prev_hwnd);
+        }
+    }
     matches!(out, Ok(s) if s.success())
 }
 

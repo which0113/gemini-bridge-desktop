@@ -416,26 +416,32 @@ def send_key_chord(vks: list[int]) -> bool:
 
 
 def try_uia_send(hwnd: int, text: str) -> tuple[bool, int]:
+    user32 = ctypes.windll.user32
+    prev_hwnd = user32.GetForegroundWindow()
     env = os.environ.copy()
     env["GB_HWND"] = str(hwnd)
     env["GB_TEXT"] = text
-    proc = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            UIA_SEND_SCRIPT,
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=CREATE_NO_WINDOW,
-        check=False,
-    )
-    return proc.returncode == 0, proc.returncode
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                UIA_SEND_SCRIPT,
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+        return proc.returncode == 0, proc.returncode
+    finally:
+        if prev_hwnd and prev_hwnd != hwnd and user32.GetForegroundWindow() == hwnd:
+            user32.SetForegroundWindow(prev_hwnd)
 
 
 def foreground_send(

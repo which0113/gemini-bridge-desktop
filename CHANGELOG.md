@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-28
+
+### Fixed
+- **Memory page segmented-control alignment**: Matched `.mem-seg` width to `.page-head .page-actions` inside `initSegs()` (`app.js`) with equal-width buttons (`styles.css`) so both left and right edges align across DPI and font scales.
+- **Restore previous foreground window after UIA send**: Saved and restored `prev_hwnd` in `try_uia_send` across `gb_watcher.py`, `scripts/gb.py`, and desktop `lib.rs` whenever Gemini unexpectedly grabs focus during UIA actions (while keeping idle-gated `foreground_send` fallback enabled).
+
 ## [0.6.5] - 2026-12-28
 
 ### Added

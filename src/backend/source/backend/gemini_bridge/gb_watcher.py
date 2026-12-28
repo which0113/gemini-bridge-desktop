@@ -563,6 +563,8 @@ def run_uia_scan(hwnd: int, dismiss_rest: bool, run_cmd_policy: str) -> str:
 
 
 def try_uia_send(hwnd: int, text: str) -> bool:
+    user32 = ctypes.windll.user32
+    prev_hwnd = user32.GetForegroundWindow()
     env = os.environ.copy()
     env["GB_HWND"] = str(hwnd)
     env["GB_TEXT"] = text
@@ -579,6 +581,9 @@ def try_uia_send(hwnd: int, text: str) -> bool:
         return proc.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+    finally:
+        if prev_hwnd and prev_hwnd != hwnd and user32.GetForegroundWindow() == hwnd:
+            user32.SetForegroundWindow(prev_hwnd)
 
 
 def foreground_send(hwnd: int, text: str) -> str:

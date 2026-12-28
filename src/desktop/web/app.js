@@ -80,7 +80,7 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.6.5', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.6.6', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
@@ -227,6 +227,12 @@ function positionSegThumb(seg, instant = false) {
 
 function initSegs(root = document) {
   const segs = [...root.querySelectorAll('.seg')];
+  const memSeg = segs.find((s) => s.classList.contains('mem-seg'));
+  if (memSeg) {
+    const actions = document.querySelector('.page-head .page-actions');
+    const w = actions ? Math.round(actions.getBoundingClientRect().width) : 0;
+    if (w > 0) memSeg.style.width = `${w}px`;
+  }
   const pending = [];
   segs.forEach((seg) => {
     let thumb = seg.querySelector(':scope > .seg-thumb');
@@ -1642,7 +1648,7 @@ function memoryHTML() {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
         <input class="input" id="memSearch" type="search" aria-label="搜索记忆" placeholder="搜索记忆标题、正文或路径…" value="${esc(state.memory.search)}">
       </div>
-      <div class="seg" role="tablist" aria-label="记忆视图">${tabs}</div>
+      <div class="seg mem-seg" role="tablist" aria-label="记忆视图">${tabs}</div>
     </div>
     <div id="memList"></div>
     <div class="card">
