@@ -90,10 +90,10 @@ class Store(NoteRouting):
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA synchronous=NORMAL")
             if not getattr(self, "_wal_ready", False):
                 try:
                     db.execute("PRAGMA journal_mode=WAL")
-                    db.execute("PRAGMA synchronous=NORMAL")
                     self._wal_ready = True
                 except sqlite3.OperationalError:
                     pass
@@ -182,7 +182,7 @@ class Store(NoteRouting):
         return {"path": row["chat_path"], "token": row["token"], "mode": row["mode"], "revision": row["revision"]}
 
     def check_chat_ticket(self, cid, token):
-        with self.tx() as db:
+        with self.readonly_tx() as db:
             if token is None and not db.execute("SELECT 1 FROM chat_sessions WHERE cid=? LIMIT 1", (cid,)).fetchone():
                 return None
             if session := self.get_chat_session(db, cid, token):
@@ -215,7 +215,7 @@ class Store(NoteRouting):
             return {"cid": cid, "path": path, "mode": row["mode"], "revision": row["revision"]}
 
     def list_chat_sessions(self, instance):
-        with self.tx() as db:
+        with self.readonly_tx() as db:
             rows = db.execute(
                 "SELECT cid, chat_path, mode, revision FROM chat_sessions "
                 "WHERE cid IN (SELECT cid FROM current_links WHERE instance=?) "
@@ -273,7 +273,7 @@ class Store(NoteRouting):
                     self.stale_approvals(db, cid, row["project"])
 
     def catalog(self, instance):
-        with self.tx() as db:
+        with self.readonly_tx() as db:
             row = db.execute("SELECT data FROM catalogs WHERE instance=?", (instance,)).fetchone()
         if not row:
             raise Problem("unavailable", "无法读取正在运行的服务的项目清单。")
@@ -569,7 +569,7 @@ class Store(NoteRouting):
 
     def bind_local_job(self, instance, call_id, approval_id, cid):
         with self.tx() as db:
-            db.execute("INSERT INTO local_job_controls(instance,id,approval_id,cid) VALUES (?,?,?,?)",
+            db.execute("INSERT OR IGNORE INTO local_job_controls(instance,id,approval_id,cid) VALUES (?,?,?,?)",
                        (instance, call_id, approval_id, cid))
 
     def requested_stops(self, instance):
@@ -788,7 +788,7 @@ class Store(NoteRouting):
         """判断当前实例是否存在至少一条活跃连接允许或询问指定全机插件权限。"""
         key_set = set(keys)
         mode_set = set(modes)
-        with self.tx() as db:
+        with self.readonly_tx() as db:
             rows = db.execute(
                 "SELECT p.data FROM policies p "
                 "JOIN current_links l ON l.cid=p.cid "

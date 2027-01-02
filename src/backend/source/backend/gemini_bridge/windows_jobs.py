@@ -12,12 +12,13 @@ import win32event
 import win32job
 
 
-def environment():
+def environment(*, include_codex_keys: bool = False):
     keys = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP",
             "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
             "PROGRAMFILES(X86)", "PSMODULEPATH", "HOMEDRIVE", "HOMEPATH",
-            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-            "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME")
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
+    if include_codex_keys:
+        keys = keys + ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME")
     env = {key: os.environ[key] for key in keys if key in os.environ}
     return env | {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 
@@ -58,15 +59,19 @@ def powershell_job(command):
         "if (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
     )
     argv = [binary, "-NoProfile", "-NonInteractive", "-Command", script]
-    if os.path.basename(binary).casefold() == "pwsh.exe":
-        # A Store shell can start in a different job hierarchy from its launcher.
-        # Assign the shell at creation and keep its descendants in that tree.
-        job = create_kill_on_close_job(name)
-        return PowerShellJob(job, stopping), [
-            sys.executable, "-I", "-m", "gemini_bridge.windows_shell", name, *argv,
-        ]
-    job, wrapped = contained(argv, name)
-    return PowerShellJob(job, stopping), wrapped
+    try:
+        if os.path.basename(binary).casefold() == "pwsh.exe":
+            # A Store shell can start in a different job hierarchy from its launcher.
+            # Assign the shell at creation and keep its descendants in that tree.
+            job = create_kill_on_close_job(name)
+            return PowerShellJob(job, stopping), [
+                sys.executable, "-I", "-m", "gemini_bridge.windows_shell", name, *argv,
+            ]
+        job, wrapped = contained(argv, name)
+        return PowerShellJob(job, stopping), wrapped
+    except BaseException:
+        win32api.CloseHandle(stopping)
+        raise
 
 
 class PowerShellJob:

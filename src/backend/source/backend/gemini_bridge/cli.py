@@ -329,7 +329,8 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
                                 return
 
                     threading.Thread(target=watch, daemon=True).start()
-                print(f"MCP endpoint: {origin}{mcp_path}", flush=True)
+                display_path = "/mcp/<secret>" if auth_mode == "secret-url" and len(mcp_path) > 10 else mcp_path
+                print(f"MCP endpoint: {origin}{display_path}", flush=True)
                 service.run(sockets=[listener])
             finally:
                 finished.set()

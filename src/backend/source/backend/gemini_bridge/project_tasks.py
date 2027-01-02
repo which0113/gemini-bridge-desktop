@@ -58,11 +58,11 @@ class TaskRuns:
                 raise ValueError("Three project tasks are already running; poll or cancel one first.")
             self._prune()
             runtime = LocalRun(self.runs)
+            job = None
             try:
                 # Keep the outer gate's stdout separate from its individual item logs.
                 with (self.base / (tag + ".log")).open("xb") as output:
                     options = {"start_new_session": True}
-                    job = None
                     if os.name == "nt":
                         from .windows_jobs import contained
                         job, argv = contained(argv)
@@ -71,6 +71,11 @@ class TaskRuns:
                                             stdout=output, stderr=subprocess.STDOUT, **options)
                     proc.windows_job = job
             except BaseException:
+                if job is not None:
+                    try:
+                        job.Close()
+                    except Exception:
+                        pass
                 runtime.close()
                 raise
             meta = {"job_id": tag, "project": name, "checkout": str(cwd), "task": task, "state": "running",
@@ -156,11 +161,14 @@ class TaskRuns:
         return result
 
     def cancel(self, tag, reason="cancelled"):
+        proc_to_stop = None
         with self.lock:
             entry = self.active.get(tag)
             if entry and entry["proc"].poll() is None and entry["reason"] is None:
                 entry["reason"] = reason
-                stop_session(entry["proc"])
+                proc_to_stop = entry["proc"]
+        if proc_to_stop is not None:
+            stop_session(proc_to_stop)
         if entry:
             entry["thread"].join(timeout=5)
         return self.status(tag, 4096)

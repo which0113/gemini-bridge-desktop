@@ -82,7 +82,7 @@ _SAME_SITE_MAP = {
 
 
 def _is_excluded_cookie_domain(domain: str) -> bool:
-    host = domain.strip().lower().lstrip(".")
+    host = domain.strip().lower().strip(".")
     return any(host == d or host.endswith("." + d) for d in _EXCLUDED_COOKIE_DOMAINS)
 
 
@@ -117,6 +117,27 @@ def _sanitize_cookie_item(raw):
             mapped = "Lax"
         item["sameSite"] = mapped
     return item
+
+
+def _tighten_cookie_acl(target: Path) -> None:
+    """Restrict NTFS/POSIX permissions while preserving LocalSystem service access on Windows."""
+    if os.name == "nt":
+        user = os.environ.get("USERNAME", "").strip()
+        domain = os.environ.get("USERDOMAIN", "").strip()
+        principal = f"{domain}\\{user}" if (domain and user) else user
+        args = ["icacls", str(target), "/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)(F)" if target.is_dir() else "SYSTEM:(R,W)"]
+        if principal:
+            perm = "(OI)(CI)(F)" if target.is_dir() else "(R,W)"
+            args.extend(["/grant:r", f"{principal}:{perm}"])
+        subprocess.run(
+            args,
+            capture_output=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+    else:
+        os.chmod(target, 0o700 if target.is_dir() else 0o600)
 
 
 def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
@@ -161,6 +182,10 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
     if not isinstance(batch_id, str) or not _COOKIE_BATCH_RE.fullmatch(batch_id):
         raise ValueError("Invalid cookie sync batchId.")
     profile_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _tighten_cookie_acl(profile_dir)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     batch_file = profile_dir / f".cookies_batch_{batch_id}.jsonl"
 
     if phase == "begin":
@@ -222,23 +247,14 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
         tmp_path = profile_dir / f".synced_cookies_{batch_id}.tmp"
         try:
             tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            try:
+                _tighten_cookie_acl(tmp_path)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             os.replace(tmp_path, target_path)
             meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
             try:
-                if os.name == "nt":
-                    user = os.environ.get("USERNAME", "").strip()
-                    if user:
-                        domain = os.environ.get("USERDOMAIN", "").strip()
-                        principal = f"{domain}\\{user}" if domain else user
-                        subprocess.run(
-                            ["icacls", str(target_path), "/inheritance:r", "/grant:r", f"{principal}:(R,W)"],
-                            capture_output=True,
-                            timeout=5,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                            check=False,
-                        )
-                else:
-                    os.chmod(target_path, 0o600)
+                _tighten_cookie_acl(target_path)
             except (OSError, subprocess.TimeoutExpired):
                 pass
         finally:
@@ -496,7 +512,15 @@ def dashboard(directory, store, instance, service):
             )
         from .settings import discover_gemini_mounted_folders
 
-        known_paths = {str(Path(item["path"]).resolve()).casefold() for item in projects if item.get("path")}
+        known_paths: set[str] = set()
+        for item in projects:
+            raw_p = item.get("path")
+            if not raw_p:
+                continue
+            try:
+                known_paths.add(str(Path(raw_p).resolve()).casefold())
+            except OSError:
+                known_paths.add(str(raw_p).casefold())
         for folder in discover_gemini_mounted_folders():
             key = str(folder).casefold()
             if key in known_paths:
@@ -878,6 +902,19 @@ def dispatch(request, directory=None):
             data = play_native_chime(level_val, volume=float(vol_val))
         elif op == "ui.browser_cookies_sync":
             data = _handle_browser_cookies_sync(directory, request)
+        elif op == "repo.check_update":
+            data = check_plus_update(directory, force=bool(request.get("force", False)))
+        elif op == "repo.apply_update":
+            try:
+                data = apply_plus_update(
+                    directory, request["downloadUrl"], target_version=str(request.get("targetVersion") or ""),
+                )
+            except RollbackError as exc:
+                return error("rollback_failed", str(exc))
+            except Exception as exc:
+                return error("update_failed", f"更新失败（{type(exc).__name__}），请检查网络、更新包和文件占用。")
+        elif op == "tunnel.refresh":
+            data = refresh_tailscale_tunnel(directory)
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":
@@ -918,19 +955,6 @@ def dispatch(request, directory=None):
                 offset=request.get("offset", 0),
                 length=request.get("length", MAX_ATTACHMENT_CHUNK_BYTES),
             )
-        elif op == "repo.check_update":
-            data = check_plus_update(directory, force=bool(request.get("force", False)))
-        elif op == "repo.apply_update":
-            try:
-                data = apply_plus_update(
-                    directory, request["downloadUrl"], target_version=str(request.get("targetVersion") or ""),
-                )
-            except RollbackError as exc:
-                return error("rollback_failed", str(exc))
-            except Exception as exc:
-                return error("update_failed", f"更新失败（{type(exc).__name__}），请检查网络、更新包和文件占用。")
-        elif op == "tunnel.refresh":
-            data = refresh_tailscale_tunnel(directory)
         elif op == "projects.add":
             data = native_add(store.catalog(instance), request)
         elif op == "projects.remove":

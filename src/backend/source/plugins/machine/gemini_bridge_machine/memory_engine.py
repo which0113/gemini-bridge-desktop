@@ -18,13 +18,13 @@ MAX_RECALL_TOTAL_CHARS = 24_000
 _DB_LOCK = threading.Lock()
 
 
-def _memory_dir() -> Path:
+def _memory_dir(directory=None) -> Path:
     try:
         from gemini_bridge.settings import memory_dir
-        return memory_dir()
+        return memory_dir(directory)
     except Exception:
         custom = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR", "").strip()
-        state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+        state = str(directory) if directory is not None else os.environ.get("GEMINI_BRIDGE_STATE_DIR")
         if not custom and state:
             custom = str(Path(state) / "memory")
         base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_memory")
@@ -32,16 +32,19 @@ def _memory_dir() -> Path:
         return base
 
 
-def _sync_readable_mirror() -> None:
+def _sync_readable_mirror(directory=None) -> None:
     try:
         from gemini_bridge.auto_memory import sync_memory_markdown_mirror
-        sync_memory_markdown_mirror()
+        try:
+            sync_memory_markdown_mirror(directory=directory)
+        except TypeError:
+            sync_memory_markdown_mirror()
     except Exception:
         pass
 
 
-def _db_path() -> Path:
-    return _memory_dir() / "memory.sqlite3"
+def _db_path(directory=None) -> Path:
+    return _memory_dir(directory) / "memory.sqlite3"
 
 
 def normalize_scope(project_scope: str | None) -> str:
@@ -56,11 +59,12 @@ def normalize_scope(project_scope: str | None) -> str:
     return cleaned.casefold() if os.name == "nt" else cleaned
 
 
-def _connect() -> tuple[sqlite3.Connection, bool]:
-    db_file = _db_path()
+def _connect(directory=None) -> tuple[sqlite3.Connection, bool]:
+    db_file = _db_path(directory)
     conn = sqlite3.connect(str(db_file), timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS memories (
@@ -165,6 +169,7 @@ def save_memory(
     refs: list[str] | tuple[str, ...] = (),
     tags: str = "",
     memory_id: str = "",
+    directory=None,
 ) -> dict:
     """保存或更新一条永久项目记忆（置顶规则/参考图锚点/避坑经验/阶段事实）。"""
     clean_title = (title or "").strip()[:120]
@@ -202,7 +207,7 @@ def save_memory(
     target_id = (memory_id or "").strip()
 
     with _DB_LOCK:
-        conn, fts_ok = _connect()
+        conn, fts_ok = _connect(directory)
         try:
             conn.execute("BEGIN IMMEDIATE")
             existing = None
@@ -261,11 +266,11 @@ def save_memory(
         finally:
             conn.close()
 
-    _sync_readable_mirror()
+    _sync_readable_mirror(directory)
     return {
         "ok": True,
         "updated": bool(existing),
-        "db_path": str(_db_path()),
+        "db_path": str(_db_path(directory)),
         "memory": _format_row(saved_row, check_refs=True),
     }
 
@@ -296,6 +301,7 @@ def recall_memories(
     kind: str = "",
     limit: int = 15,
     include_pins: bool = True,
+    directory=None,
 ) -> dict:
     """召回项目置顶硬规则（pin）、参考图资产（asset）及相关性检索的记忆条目。"""
     clean_query = (query or "").strip()
@@ -306,7 +312,7 @@ def recall_memories(
     max_items = max(1, min(int(limit), 40))
 
     with _DB_LOCK:
-        conn, fts_ok = _connect()
+        conn, fts_ok = _connect(directory)
         try:
             fts_scores: dict[str, float] = {}
             if clean_query and fts_ok:
@@ -385,7 +391,7 @@ def recall_memories(
     return {
         "count": len(chosen),
         "total_in_scope": len(pinned_items) + len(matched_items),
-        "db_path": str(_db_path()),
+        "db_path": str(_db_path(directory)),
         "memories": chosen,
         "image_refs": image_refs_found,
         "instruction_hint": (
@@ -403,6 +409,7 @@ def manage_memories(
     project_scope: str = "",
     kind: str = "",
     limit: int = 30,
+    directory=None,
 ) -> dict:
     """列出、删除单条或清空指定作用域的本地记忆库条目。"""
     act = (action or "list").strip().lower()
@@ -410,7 +417,7 @@ def manage_memories(
     clean_kind = (kind or "").strip().lower()
 
     with _DB_LOCK:
-        conn, fts_ok = _connect()
+        conn, fts_ok = _connect(directory)
         try:
             if act == "list":
                 rows = conn.execute(
@@ -439,7 +446,7 @@ def manage_memories(
                     deleted = conn.execute("DELETE FROM memories WHERE id=?", (mid,)).rowcount
                     if fts_ok:
                         conn.execute("DELETE FROM memories_fts WHERE mem_id=?", (mid,))
-                _sync_readable_mirror()
+                _sync_readable_mirror(directory)
                 return {"ok": True, "action": "delete", "deleted": int(deleted), "memory_id": mid}
 
             if act == "clear_project":
@@ -451,7 +458,7 @@ def manage_memories(
                     deleted = conn.execute("DELETE FROM memories WHERE project=?", (norm_scope,)).rowcount
                     if fts_ok and ids:
                         conn.executemany("DELETE FROM memories_fts WHERE mem_id=?", [(i,) for i in ids])
-                _sync_readable_mirror()
+                _sync_readable_mirror(directory)
                 return {"ok": True, "action": "clear_project", "project": norm_scope, "deleted": int(deleted)}
 
             raise ValueError("action must be one of: list, delete, clear_project.")

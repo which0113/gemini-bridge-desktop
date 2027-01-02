@@ -37,7 +37,6 @@ import {
   stopCall,
   syncBrowserCookiesPhase,
   triggerDesktopAlert,
-  uploadCookiesToNative,
 } from "./api.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -45,40 +44,20 @@ const CHANNEL = "gemini-bridge-v1";
 const ALLOWED_ORIGIN = "https://gemini.google.com";
 
 const COOKIE_SYNC_META_KEY = "gemini_bridge_cookie_sync_meta_v1";
+const NOTIF_STATE_SESSION_KEY = "gemini_bridge_notif_state_v1";
 
-function hasAllCookiesPermission() {
+function revokeAllCookiesPermission() {
   const perms = ext?.permissions;
-  if (!perms || typeof perms.contains !== "function") return Promise.resolve(false);
+  if (!perms || typeof perms.remove !== "function") return Promise.resolve(false);
   const query = { permissions: ["cookies"], origins: ["<all_urls>"] };
-  if (globalThis.browser?.permissions?.contains) {
-    return perms.contains(query).catch(() => false);
+  if (globalThis.browser?.permissions?.remove) {
+    return perms.remove(query).catch(() => false);
   }
   return new Promise((resolve) => {
     try {
-      perms.contains(query, (ok) => resolve(Boolean(ok) && !globalThis.chrome?.runtime?.lastError));
+      perms.remove(query, (removed) => resolve(Boolean(removed) && !globalThis.chrome?.runtime?.lastError));
     } catch {
       resolve(false);
-    }
-  });
-}
-
-function getAllBrowserCookies() {
-  const api = ext?.cookies;
-  if (!api || typeof api.getAll !== "function") {
-    return Promise.reject(new Error("当前浏览器未授予 cookies 权限。"));
-  }
-  if (globalThis.browser?.cookies?.getAll) {
-    return api.getAll({});
-  }
-  return new Promise((resolve, reject) => {
-    try {
-      api.getAll({}, (list) => {
-        const lastErr = globalThis.chrome?.runtime?.lastError;
-        if (lastErr) reject(new Error(lastErr.message || "读取浏览器 Cookies 失败"));
-        else resolve(Array.isArray(list) ? list : []);
-      });
-    } catch (err) {
-      reject(err);
     }
   });
 }
@@ -130,10 +109,71 @@ try {
 } catch {}
 
 // 系统桌面审批弹窗映射：点击通知或原生置顶小窗的「切回 Gemini」后直接切回对应标签页并聚焦窗口
+// 同步持久化到 storage.session，避免 MV3 Service Worker 休眠后丢失映射
 const APPROVAL_NOTIF_PREFIX = "gb-approval:";
 const approvalNotifTargets = new Map(); // notifId -> { tabId, windowId, createdAt }
 const approvalNotifDedup = new Map(); // dedupKey -> timestamp
+let notifStateHydrated = false;
 let desktopFocusWatcher = null; // { timer, token, tabId, windowId, expiresAt, polling }
+
+function sessionStorageArea() {
+  return ext?.storage?.session || null;
+}
+
+async function hydrateNotifState() {
+  if (notifStateHydrated) return;
+  notifStateHydrated = true;
+  const area = sessionStorageArea();
+  if (!area) return;
+  try {
+    const raw = await new Promise((resolve) => {
+      try {
+        if (globalThis.browser?.storage?.session?.get) {
+          area.get(NOTIF_STATE_SESSION_KEY).then(resolve, () => resolve({}));
+        } else {
+          area.get([NOTIF_STATE_SESSION_KEY], (r) => resolve(r || {}));
+        }
+      } catch {
+        resolve({});
+      }
+    });
+    const saved = raw?.[NOTIF_STATE_SESSION_KEY];
+    if (saved && typeof saved === "object") {
+      if (saved.targets && typeof saved.targets === "object") {
+        for (const [k, v] of Object.entries(saved.targets)) {
+          if (!approvalNotifTargets.has(k) && v && typeof v === "object") {
+            approvalNotifTargets.set(k, v);
+          }
+        }
+      }
+      if (saved.dedup && typeof saved.dedup === "object") {
+        for (const [k, ts] of Object.entries(saved.dedup)) {
+          if (!approvalNotifDedup.has(k) && typeof ts === "number") {
+            approvalNotifDedup.set(k, ts);
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+function persistNotifState() {
+  const area = sessionStorageArea();
+  if (!area) return;
+  const payload = {
+    [NOTIF_STATE_SESSION_KEY]: {
+      targets: Object.fromEntries(approvalNotifTargets.entries()),
+      dedup: Object.fromEntries(approvalNotifDedup.entries()),
+    },
+  };
+  try {
+    if (globalThis.browser?.storage?.session?.set) {
+      area.set(payload).catch(() => {});
+    } else {
+      area.set(payload, () => {});
+    }
+  } catch {}
+}
 
 function stopDesktopFocusWatcher() {
   if (!desktopFocusWatcher) return;
@@ -242,24 +282,18 @@ function clearSystemNotification(notifId) {
 }
 
 try {
-  ext?.notifications?.onClicked?.addListener?.((notifId) => {
+  ext?.notifications?.onClicked?.addListener?.(async (notifId) => {
+    await hydrateNotifState();
     const target = approvalNotifTargets.get(notifId);
     approvalNotifTargets.delete(notifId);
+    persistNotifState();
     clearSystemNotification(notifId);
     if (!target) return;
-    if (typeof target.windowId === "number" && ext?.windows?.update) {
-      try {
-        Promise.resolve(ext.windows.update(target.windowId, { focused: true })).catch?.(() => {});
-      } catch {}
-    }
-    if (typeof target.tabId === "number" && ext?.tabs?.update) {
-      try {
-        Promise.resolve(ext.tabs.update(target.tabId, { active: true })).catch?.(() => {});
-      } catch {}
-    }
+    focusTabAndWindow(target.tabId, target.windowId);
   });
-  ext?.notifications?.onClosed?.addListener?.((notifId) => {
-    approvalNotifTargets.delete(notifId);
+  ext?.notifications?.onClosed?.addListener?.(async (notifId) => {
+    await hydrateNotifState();
+    if (approvalNotifTargets.delete(notifId)) persistNotifState();
   });
 } catch {}
 
@@ -408,6 +442,7 @@ async function handleOperation(message, sender) {
       invalidateDashboardCache();
       return setSessionMode(message.cid, message.path, message.mode);
     case "notify.approval": {
+      await hydrateNotifState();
       const now = Date.now();
       pruneNotificationMaps(now);
       const force = Boolean(message.force);
@@ -438,6 +473,7 @@ async function handleOperation(message, sender) {
         });
         if (nativeRes?.shown) {
           if (dedupKey) approvalNotifDedup.set(dedupKey, now);
+          persistNotifState();
           if (nativeRes.token) startDesktopFocusWatcher(nativeRes.token, tabId, windowId, 12);
           return { shown: true, mode: "native_desktop", id: nativeRes.token || null };
         }
@@ -459,6 +495,7 @@ async function handleOperation(message, sender) {
         if (dedupKey) approvalNotifDedup.set(dedupKey, now);
         approvalNotifTargets.set(notifId, { tabId, windowId, createdAt: now });
         pruneNotificationMaps(now);
+        persistNotifState();
       }
       return { shown, mode: "browser_notification", id: shown ? notifId : null };
     }
@@ -473,19 +510,13 @@ async function handleOperation(message, sender) {
       }
     }
     case "browser.cookies_sync": {
-      const granted = await hasAllCookiesPermission();
-      if (!granted) {
-        const opened = await openCookieSyncWindow();
-        return { synced: false, openedWindow: opened };
-      }
-      const rawCookies = await getAllBrowserCookies();
-      const res = await uploadCookiesToNative(rawCookies);
-      const meta = { hasSynced: true, count: Number(res?.count || 0), syncedAt: Number(res?.syncedAt || Date.now() / 1000) };
-      await saveCookieSyncMeta(meta);
-      return { synced: true, ...meta };
+      // 每次同步均打开显式确认窗口并在读取后自动撤销 <all_urls> 权限，禁止后台静默采集
+      const opened = await openCookieSyncWindow();
+      return { synced: false, openedWindow: opened };
     }
     case "browser.cookies_clear": {
       const res = await syncBrowserCookiesPhase({ phase: "clear" });
+      await revokeAllCookiesPermission();
       const meta = { hasSynced: false, count: 0, syncedAt: 0 };
       await saveCookieSyncMeta(meta);
       return { cleared: Boolean(res?.cleared), ...meta };
@@ -509,11 +540,13 @@ async function handleOperation(message, sender) {
       return syncBrowserCookiesPhase({ phase: "status" });
     }
     case "notify.clear": {
+      await hydrateNotifState();
       stopDesktopFocusWatcher();
       clearDesktopAlert().catch(() => {});
       const specificId = typeof message.id === "string" ? message.id : "";
       if (specificId && specificId.startsWith(APPROVAL_NOTIF_PREFIX)) {
         approvalNotifTargets.delete(specificId);
+        persistNotifState();
         await clearSystemNotification(specificId);
         return { cleared: 1 };
       }
@@ -526,6 +559,7 @@ async function handleOperation(message, sender) {
           cleared += 1;
         }
       }
+      if (cleared > 0) persistNotifState();
       return { cleared };
     }
     case "sidebar.open":

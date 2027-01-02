@@ -70,7 +70,13 @@ _BLOCKED_FLAG_PREFIXES = (
 
 
 def _build_git_env() -> dict[str, str]:
-    env = os.environ.copy()
+    allow = (
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP",
+        "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+        "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND",
+    )
+    env = {k: os.environ[k] for k in allow if k in os.environ}
     extra_bins = [str(Path.home() / "bin"), str(Path.home() / ".local/bin")]
     path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
     for b in reversed(extra_bins):
@@ -83,14 +89,27 @@ def _build_git_env() -> dict[str, str]:
 
 
 def _validate_args(args: list[str], blocked: tuple[Path, ...]) -> None:
+    after_double_dash = False
+    skip_next_value = False
+    norm_blocked = [str(b).replace("\\", "/").casefold() for b in blocked]
     for arg in args:
-        if any(arg == p or arg.startswith(p + "=") or (len(p) == 2 and arg.startswith(p)) for p in _BLOCKED_FLAG_PREFIXES):
-            raise ValueError(f"Disallowed git flag for security reasons: {arg}")
+        if arg == "--" and not skip_next_value:
+            after_double_dash = True
+            continue
+        if skip_next_value:
+            skip_next_value = False
+        elif not after_double_dash:
+            if arg in ("-m", "--message"):
+                skip_next_value = True
+                continue
+            if any(arg == p or arg.startswith(p + "=") or (len(p) == 2 and arg.startswith(p)) for p in _BLOCKED_FLAG_PREFIXES):
+                raise ValueError(f"Disallowed git flag for security reasons: {arg}")
         low = arg.lower()
         if "file://" in low:
             raise ValueError("file:// remotes are not allowed.")
-        for b in blocked:
-            if str(b) in arg:
+        norm_arg = arg.replace("\\", "/").casefold()
+        for b_norm in norm_blocked:
+            if b_norm and b_norm in norm_arg:
                 raise PermissionError(f"Argument references a protected path: {arg}")
 
 

@@ -16,13 +16,13 @@ MAX_CHECKPOINTS = 100
 MAX_CHECKPOINT_READ_CHARS = 40_000
 
 
-def _checkpoint_dir() -> Path:
+def _checkpoint_dir(directory=None) -> Path:
     try:
         from gemini_bridge.settings import checkpoint_dir
-        return checkpoint_dir()
+        return checkpoint_dir(directory)
     except Exception:
         custom = os.environ.get("GEMINI_BRIDGE_CHECKPOINT_DIR", "").strip()
-        state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+        state = str(directory) if directory is not None else os.environ.get("GEMINI_BRIDGE_STATE_DIR")
         if not custom and state:
             custom = str(Path(state) / "checkpoints")
         base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_checkpoints")
@@ -60,6 +60,7 @@ def save_checkpoint(
     decisions: list[str] | tuple[str, ...] = (),
     next_steps: list[str] | tuple[str, ...] = (),
     workspace_hint: str = "",
+    directory=None,
 ) -> dict:
     """将当前网页端对话提炼为高密度无损交接检查点并持久化到本地磁盘。"""
     clean_title = (title or "").strip()[:120] or "未命名任务检查点"
@@ -67,7 +68,7 @@ def save_checkpoint(
     if not clean_summary:
         raise ValueError("summary cannot be empty.")
 
-    cdir = _checkpoint_dir()
+    cdir = _checkpoint_dir(directory)
     now_ts = time.time()
     stamp = time.strftime("%m%d-%H%M", time.localtime(now_ts))
     ckpt_id = f"CKPT-{stamp}-{uuid.uuid4().hex[:12].upper()}"
@@ -151,9 +152,9 @@ def save_checkpoint(
     }
 
 
-def list_checkpoints(*, query: str = "", limit: int = 20) -> dict:
+def list_checkpoints(*, query: str = "", limit: int = 20, directory=None) -> dict:
     """按时间倒序列出最近保存的上下文检查点。"""
-    cdir = _checkpoint_dir()
+    cdir = _checkpoint_dir(directory)
     rows = _available(cdir)
     needle = (query or "").strip().casefold()
     if needle:
@@ -174,9 +175,9 @@ def list_checkpoints(*, query: str = "", limit: int = 20) -> dict:
     }
 
 
-def load_checkpoint(*, checkpoint_id: str = "latest") -> dict:
+def load_checkpoint(*, checkpoint_id: str = "latest", directory=None) -> dict:
     """加载指定（或最新）上下文检查点的完整无损交接内容。"""
-    cdir = _checkpoint_dir()
+    cdir = _checkpoint_dir(directory)
     rows = _available(cdir)
     if not rows:
         raise FileNotFoundError("尚无已保存的上下文检查点。请先在旧对话输入 /compact 或点「压缩上下文」。")

@@ -76,11 +76,13 @@ def _run_windows_ocr(image_path: Path, *, timeout_seconds: float = 5.0) -> str:
         ocr_target = image_path
 
     try:
-        quoted = str(ocr_target).replace("'", "''")
-        full_script = f"$imgPath = '{quoted}'\n{_PS_OCR_BODY}"
+        full_script = f"$imgPath = [string]$env:GB_OCR_IMG_PATH\n{_PS_OCR_BODY}"
         encoded = base64.b64encode(full_script.encode("utf-16-le")).decode("ascii")
+        ocr_env = os.environ.copy()
+        ocr_env["GB_OCR_IMG_PATH"] = str(ocr_target)
         proc = subprocess.run(
             [ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            env=ocr_env,
             capture_output=True,
             text=True,
             encoding="utf-8",

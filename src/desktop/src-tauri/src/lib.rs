@@ -119,6 +119,12 @@ impl AppConfig {
         }
         let dir = self.bridge_state_dir.trim().to_string();
         self.bridge_state_dir = if is_safe_state_dir(&dir) { dir } else { String::new() };
+        let run_pol = self.gemini_run_command_policy.trim().to_lowercase();
+        self.gemini_run_command_policy = match run_pol.as_str() {
+            "allow" | "ask" | "deny" => run_pol,
+            _ => if self.auto_allow_gemini_run_command { "allow".into() } else { "ask".into() },
+        };
+        self.auto_allow_gemini_run_command = self.gemini_run_command_policy == "allow";
         self.current_project = self.current_project.trim().chars().take(64).collect();
         let geom = self.window_geometry.trim().to_string();
         self.window_geometry = if parse_geometry(&geom).is_some() { geom } else { String::new() };
@@ -177,17 +183,39 @@ fn load_config_from_disk() -> AppConfig {
     }
 }
 
+static CONFIG_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn persist_config(cfg: &AppConfig) -> Result<AppConfig, String> {
     let clean = cfg.clone().sanitized();
     let dir = desktop_config_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
     let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     let path = dir.join("config.json");
-    let tmp = dir.join("config.json.tmp");
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("config.{}.{}.tmp", std::process::id(), seq));
     fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("写入配置失败：{e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path).map_err(|e| format!("替换配置失败：{e}"))?;
+    #[cfg(windows)]
+    {
+        let src_w = to_wide(&tmp.to_string_lossy());
+        let dst_w = to_wide(&path.to_string_lossy());
+        let ok = unsafe {
+            win32::MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                win32::MOVEFILE_REPLACE_EXISTING | win32::MOVEFILE_WRITE_THROUGH,
+            ) != 0
+        };
+        if !ok {
+            let _ = fs::remove_file(&tmp);
+            return Err("替换配置文件失败".into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("替换配置失败：{e}"));
+        }
     }
     Ok(clean)
 }
@@ -217,7 +245,6 @@ fn parse_geometry(geom: &str) -> Option<(u32, u32, i32, i32)> {
 struct RuntimeState {
     config: Mutex<AppConfig>,
     bridge: Mutex<Option<Child>>,
-    uia_worker: Mutex<Option<Child>>,
     hotkey: Mutex<String>,
     hotkey_registered: AtomicBool,
     hotkey_fallback: AtomicBool,
@@ -230,7 +257,6 @@ impl RuntimeState {
         Self {
             config: Mutex::new(cfg),
             bridge: Mutex::new(None),
-            uia_worker: Mutex::new(None),
             hotkey: Mutex::new(initial_hotkey),
             hotkey_registered: AtomicBool::new(false),
             hotkey_fallback: AtomicBool::new(false),
@@ -244,12 +270,6 @@ impl RuntimeState {
 
     fn kill_bridge(&self) {
         if let Ok(mut guard) = self.bridge.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-        if let Ok(mut guard) = self.uia_worker.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -294,32 +314,59 @@ fn spawn_native_host(state_dir: &Path) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("启动 Native Host 失败：{e}"))
 }
 
-fn exchange(child: &mut Child, request: &Value) -> Result<Value, String> {
-    let encoded = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+enum ExchangeError {
+    Transport(String),
+    Protocol(String),
+}
+
+fn is_idempotent_bridge_op(request: &Value) -> bool {
+    matches!(
+        request.get("op").and_then(|v| v.as_str()).unwrap_or(""),
+        "dashboard.get"
+            | "approvals.list"
+            | "activity.list"
+            | "goal.get"
+            | "memory.list"
+            | "memory.checkpoint_read"
+            | "repo.check_update"
+    )
+}
+
+fn exchange(child: &mut Child, request: &Value) -> Result<Value, ExchangeError> {
+    let encoded = serde_json::to_vec(request).map_err(|e| ExchangeError::Protocol(e.to_string()))?;
     {
-        let stdin = child.stdin.as_mut().ok_or_else(|| "Native Host stdin 不可用".to_string())?;
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| ExchangeError::Transport("Native Host stdin 不可用".to_string()))?;
         stdin
             .write_all(&(encoded.len() as u32).to_le_bytes())
-            .map_err(|e| format!("写入 Native Host 失败：{e}"))?;
+            .map_err(|e| ExchangeError::Transport(format!("写入 Native Host 失败：{e}")))?;
         stdin
             .write_all(&encoded)
-            .map_err(|e| format!("写入 Native Host 失败：{e}"))?;
-        stdin.flush().map_err(|e| format!("刷新 Native Host 失败：{e}"))?;
+            .map_err(|e| ExchangeError::Transport(format!("写入 Native Host 失败：{e}")))?;
+        stdin
+            .flush()
+            .map_err(|e| ExchangeError::Transport(format!("刷新 Native Host 失败：{e}")))?;
     }
-    let stdout = child.stdout.as_mut().ok_or_else(|| "Native Host stdout 不可用".to_string())?;
+    let stdout = child
+        .stdout
+        .as_mut()
+        .ok_or_else(|| ExchangeError::Transport("Native Host stdout 不可用".to_string()))?;
     let mut header = [0u8; 4];
     stdout
         .read_exact(&mut header)
-        .map_err(|e| format!("读取 Native Host 响应失败：{e}"))?;
+        .map_err(|e| ExchangeError::Transport(format!("读取 Native Host 响应失败：{e}")))?;
     let len = u32::from_le_bytes(header) as usize;
     if len == 0 || len > 8 * 1024 * 1024 {
-        return Err(format!("无效的 Native Host 响应长度：{len}"));
+        return Err(ExchangeError::Transport(format!("无效的 Native Host 响应长度：{len}")));
     }
     let mut body = vec![0u8; len];
     stdout
         .read_exact(&mut body)
-        .map_err(|e| format!("读取 Native Host 响应正文失败：{e}"))?;
-    let resp: Value = serde_json::from_slice(&body).map_err(|e| format!("解析 Native Host 响应失败：{e}"))?;
+        .map_err(|e| ExchangeError::Transport(format!("读取 Native Host 响应正文失败：{e}")))?;
+    let resp: Value = serde_json::from_slice(&body)
+        .map_err(|e| ExchangeError::Transport(format!("解析 Native Host 响应失败：{e}")))?;
     if resp.get("ok") == Some(&Value::Bool(true)) {
         Ok(resp.get("data").cloned().unwrap_or(Value::Null))
     } else {
@@ -327,25 +374,28 @@ fn exchange(child: &mut Child, request: &Value) -> Result<Value, String> {
             .pointer("/error/message")
             .and_then(|v| v.as_str())
             .unwrap_or("本机 Bridge 操作失败");
-        Err(msg.to_string())
+        Err(ExchangeError::Protocol(msg.to_string()))
     }
 }
 
 fn call_bridge(state: &RuntimeState, request: &Value) -> Result<Value, String> {
     let cfg = state.cfg();
     let state_dir = state_dir_for(&cfg);
+    let max_attempts = if is_idempotent_bridge_op(request) { 3 } else { 1 };
     let mut guard = state
         .bridge
         .lock()
         .map_err(|_| "Bridge 状态锁异常".to_string())?;
     let mut last_err = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..max_attempts {
         if guard.is_none() {
             match spawn_native_host(&state_dir) {
                 Ok(child) => *guard = Some(child),
                 Err(e) => {
                     last_err = e;
-                    std::thread::sleep(Duration::from_millis(120 * (attempt + 1)));
+                    if attempt + 1 < max_attempts {
+                        std::thread::sleep(Duration::from_millis(120 * (attempt as u64 + 1)));
+                    }
                     continue;
                 }
             }
@@ -353,14 +403,18 @@ fn call_bridge(state: &RuntimeState, request: &Value) -> Result<Value, String> {
         let child = guard.as_mut().expect("child exists");
         match exchange(child, request) {
             Ok(data) => return Ok(data),
-            Err(e) => {
+            Err(ExchangeError::Protocol(msg)) => {
+                // 合法业务报错（例如 invalid_request / busy / 冲突）：不杀子进程，也不重复提交
+                return Err(msg);
+            }
+            Err(ExchangeError::Transport(e)) => {
                 last_err = e;
                 if let Some(mut c) = guard.take() {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
-                if attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(150 * (attempt + 1)));
+                if attempt + 1 < max_attempts {
+                    std::thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
                 }
             }
         }
@@ -456,6 +510,7 @@ mod win32 {
         pub fn ReleaseCapture() -> BOOL;
         pub fn GetCursorPos(point: *mut POINT) -> BOOL;
         pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: LPARAM) -> BOOL;
+        pub fn IsWindow(hwnd: HWND) -> BOOL;
     }
 
     #[link(name = "kernel32")]
@@ -467,6 +522,8 @@ mod win32 {
         pub fn GlobalLock(mem: HANDLE) -> *mut c_void;
         pub fn GlobalUnlock(mem: HANDLE) -> BOOL;
         pub fn GlobalFree(mem: HANDLE) -> HANDLE;
+        pub fn GlobalSize(mem: HANDLE) -> usize;
+        pub fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> BOOL;
         pub fn CreateMutexW(attrs: *mut c_void, initial_owner: BOOL, name: *const u16) -> HANDLE;
         pub fn CreateEventW(attrs: *mut c_void, manual_reset: BOOL, initial_state: BOOL, name: *const u16) -> HANDLE;
         pub fn SetEvent(event: HANDLE) -> BOOL;
@@ -475,6 +532,9 @@ mod win32 {
         pub fn GetLastError() -> u32;
         pub fn GetTickCount() -> u32;
     }
+
+    pub const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    pub const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 
     #[repr(C)]
     pub struct LASTINPUTINFO {
@@ -676,10 +736,21 @@ fn send_key_chord(vks: &[u16]) -> bool {
 }
 
 #[cfg(windows)]
+fn open_clipboard_retry() -> bool {
+    for _ in 0..5 {
+        if unsafe { win32::OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(windows)]
 fn get_clipboard_text() -> Option<String> {
     use win32::*;
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        if !open_clipboard_retry() {
             return None;
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
@@ -687,13 +758,19 @@ fn get_clipboard_text() -> Option<String> {
             CloseClipboard();
             return None;
         }
+        let byte_len = GlobalSize(handle);
+        let max_u16 = (byte_len / 2).min(1_048_576);
+        if max_u16 == 0 {
+            CloseClipboard();
+            return Some(String::new());
+        }
         let ptr = GlobalLock(handle) as *const u16;
         if ptr.is_null() {
             CloseClipboard();
             return None;
         }
         let mut len = 0usize;
-        while len < 1_048_576 && *ptr.add(len) != 0 {
+        while len < max_u16 && *ptr.add(len) != 0 {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr, len);
@@ -995,11 +1072,14 @@ fn paste_impl(
             std::thread::sleep(Duration::from_millis(30));
         }
     }
-    if auto_send && unsafe { GetForegroundWindow() } != hwnd {
+    if unsafe { GetForegroundWindow() } != hwnd {
         if let Some(orig) = saved_clipboard {
             let _ = set_clipboard_text(&orig);
         }
-        return Err("未能将 Gemini 窗口切到前台，已取消自动发送".into());
+        if auto_send {
+            return Err("未能将 Gemini 窗口切到前台，已取消自动发送".into());
+        }
+        return Ok("已复制到剪贴板，请切到 Gemini 后按 Ctrl+V".into());
     }
     wait_modifiers_released(250);
     if new_chat {
@@ -1019,9 +1099,21 @@ fn paste_impl(
         std::thread::sleep(Duration::from_millis(120));
         let _ = set_clipboard_text(&orig);
     }
-    if restore_prev && !prev_hwnd.is_null() && prev_hwnd != hwnd {
+    if restore_prev && !prev_hwnd.is_null() && prev_hwnd != hwnd && unsafe { IsWindow(prev_hwnd) != 0 } {
         unsafe {
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+            let prev_tid = GetWindowThreadProcessId(prev_hwnd, std::ptr::null_mut());
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_prev = prev_tid != 0 && prev_tid != cur_tid && prev_tid != fg_tid && AttachThreadInput(cur_tid, prev_tid, 1) != 0;
+            BringWindowToTop(prev_hwnd);
             SetForegroundWindow(prev_hwnd);
+            if attached_prev {
+                AttachThreadInput(cur_tid, prev_tid, 0);
+            }
+            if attached_fg {
+                AttachThreadInput(cur_tid, fg_tid, 0);
+            }
         }
     }
     if pasted {
@@ -1115,14 +1207,18 @@ fn mention_prefix(connector_name: &str) -> String {
     format!("@{name} ")
 }
 
+static PASTE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
 fn trigger_paste_mention(app: &AppHandle) {
+    if PASTE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let state = app.state::<Arc<RuntimeState>>();
     let cfg = state.cfg();
     let text = mention_prefix(&cfg.connector_name);
     let paste = cfg.paste_directly_into_gemini;
-    std::thread::spawn(move || {
-        let _ = paste_impl(&text, false, paste, false, false, false, false);
-    });
+    let _ = paste_impl(&text, false, paste, false, false, false, false);
+    PASTE_IN_FLIGHT.store(false, Ordering::SeqCst);
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,34 +1334,41 @@ fn show_tray_menu(app: &AppHandle, rect: tauri::Rect, cursor_x: f64, cursor_y: f
     let _ = menu.set_position(tauri::PhysicalPosition::new(x, y));
     let _ = menu.show();
     let _ = menu.set_focus();
+    #[cfg(windows)]
+    if let Ok(hwnd) = menu.hwnd() {
+        unsafe {
+            win32::SetForegroundWindow(hwnd.0);
+        }
+    }
 }
 
 fn save_window_geometry(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+    if !win.is_visible().unwrap_or(false)
+        || win.is_minimized().unwrap_or(false)
+        || win.is_maximized().unwrap_or(false)
+    {
         return;
     }
     let (Ok(size), Ok(pos)) = (win.inner_size(), win.outer_position()) else {
         return;
     };
-    let geom = format!("{}x{}+{}+{}", size.width, size.height, pos.x, pos.y);
+    let geom = format!("{}x{}{:+}{:+}", size.width, size.height, pos.x, pos.y);
     if parse_geometry(&geom).is_none() {
         return;
     }
     let state = app.state::<Arc<RuntimeState>>();
-    let mut cfg = match state.config.lock() {
-        Ok(g) => g.clone(),
-        Err(_) => return,
-    };
-    if cfg.window_geometry != geom {
-        cfg.window_geometry = geom;
-        let _ = persist_config(&cfg);
-        if let Ok(mut guard) = state.config.lock() {
-            *guard = cfg;
+    if let Ok(mut guard) = state.config.lock() {
+        if guard.window_geometry != geom {
+            let mut next = guard.clone();
+            next.window_geometry = geom;
+            if let Ok(clean) = persist_config(&next) {
+                *guard = clean;
+            }
         }
-    }
+    };
 }
 
 fn restore_window_geometry(app: &AppHandle) {
@@ -1283,20 +1386,40 @@ fn restore_window_geometry(app: &AppHandle) {
     let min_h = (540.0 * scale).round() as u32;
     let w = w.max(min_w);
     let h = h.max(min_h);
-    let mut max_w = 3840i64;
-    let mut max_h = 2160i64;
-    if let Ok(Some(monitor)) = win.primary_monitor() {
-        max_w = monitor.size().width as i64;
-        max_h = monitor.size().height as i64;
+    let mut target_mon: Option<(i32, i32, i32, i32)> = None;
+    if let Ok(monitors) = win.available_monitors() {
+        let cx = x + (w as i32) / 2;
+        let cy = y + (h as i32) / 2;
+        for m in &monitors {
+            let a = m.work_area();
+            if cx >= a.position.x
+                && cx < a.position.x + a.size.width as i32
+                && cy >= a.position.y
+                && cy < a.position.y + a.size.height as i32
+            {
+                target_mon = Some((a.position.x, a.position.y, a.size.width as i32, a.size.height as i32));
+                break;
+            }
+        }
     }
-    if (w as i64) > max_w || (h as i64) > max_h {
+    let (mx, my, mw, mh) = match target_mon {
+        Some(bounds) => bounds,
+        None => match win.primary_monitor() {
+            Ok(Some(m)) => {
+                let a = m.work_area();
+                (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32)
+            }
+            _ => (0, 0, 1920, 1080),
+        },
+    };
+    if (w as i32) > mw || (h as i32) > mh {
         let _ = win.center();
         return;
     }
-    let cx = x.clamp(0, (max_w - w as i64).max(0) as i32);
-    let cy = y.clamp(0, (max_h - h as i64).max(0) as i32);
+    let clamped_x = x.clamp(mx, (mx + mw - w as i32).max(mx));
+    let clamped_y = y.clamp(my, (my + mh - h as i32).max(my));
     let _ = win.set_size(tauri::PhysicalSize::new(w, h));
-    let _ = win.set_position(tauri::PhysicalPosition::new(cx, cy));
+    let _ = win.set_position(tauri::PhysicalPosition::new(clamped_x, clamped_y));
 }
 
 fn register_hotkey_with_fallback(app: &AppHandle, state: &RuntimeState) -> bool {
@@ -1341,15 +1464,20 @@ fn get_config(state: State<Arc<RuntimeState>>) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, state: State<Arc<RuntimeState>>, config: AppConfig) -> Result<AppConfig, String> {
-    let prev_theme = state.cfg().theme;
-    let clean = persist_config(&config)?;
-    // 仅在主题真正变化时同步原生标题栏，避免每次保存设置都触发 WebView2 主题刷新与重绘
+fn save_config(app: AppHandle, state: State<Arc<RuntimeState>>, mut config: AppConfig) -> Result<AppConfig, String> {
+    let (prev_theme, clean) = {
+        let mut guard = state.config.lock().map_err(|_| "配置状态锁异常".to_string())?;
+        let prev = guard.theme.clone();
+        // 保留 Rust 侧维护的最新窗口几何，防止前端启动期旧值覆盖
+        if !guard.window_geometry.is_empty() {
+            config.window_geometry = guard.window_geometry.clone();
+        }
+        let saved = persist_config(&config)?;
+        *guard = saved.clone();
+        (prev, saved)
+    };
     if prev_theme != clean.theme {
         apply_window_theme(&app, &clean);
-    }
-    if let Ok(mut guard) = state.config.lock() {
-        *guard = clean.clone();
     }
     Ok(clean)
 }
@@ -1463,140 +1591,6 @@ async fn paste_to_gemini(
 }
 
 #[tauri::command]
-async fn auto_allow_gemini_run_command(
-    state: State<'_, Arc<RuntimeState>>,
-    decision: Option<String>,
-) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        let mode = decision.unwrap_or_else(|| "allow".into()).to_lowercase();
-        if mode != "allow" && mode != "deny" {
-            return Ok(false);
-        }
-        let st = Arc::clone(state.inner());
-        tauri::async_runtime::spawn_blocking(move || {
-            use std::os::windows::process::CommandExt;
-            let Some(hwnd) = find_gemini_window() else {
-                return Ok(false);
-            };
-            const PS_WORKER: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$condText = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
-$condBtn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-    $clicked = $false
-    try {
-        $parts = $line.Split('|')
-        if ($parts.Length -eq 2) {
-            $h = [Int64]$parts[0]
-            $m = $parts[1]
-            $pattern = if ($m -eq 'deny') { '^(拒绝|Deny)$' } else { '^(允许|Allow)$' }
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
-            if ($null -ne $root) {
-                $texts = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condText)
-                $hasRunCmd = $false
-                for ($i = $texts.Count - 1; $i -ge 0; $i--) {
-                    $t = ([string]$texts.Item($i).Current.Name).Trim()
-                    if ($t -match '^(运行命令|Run command)$') { $hasRunCmd = $true; break }
-                }
-                if ($hasRunCmd) {
-                    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
-                    for ($i = $btns.Count - 1; $i -ge 0; $i--) {
-                        $b = $btns.Item($i)
-                        if (-not $b.Current.IsEnabled) { continue }
-                        $n = ([string]$b.Current.Name).Trim()
-                        if ($n -match $pattern) {
-                            $ip = $null
-                            if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
-                                $ip.Invoke()
-                                $clicked = $true
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } catch {}
-    [Console]::Out.WriteLine($(if ($clicked) { '1' } else { '0' }))
-    [Console]::Out.Flush()
-}
-"#;
-            let mut guard = st.uia_worker.lock().map_err(|_| "UIA 状态锁异常".to_string())?;
-            if guard.is_none() {
-                let child = Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", PS_WORKER])
-                    .creation_flags(0x08000000)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("启动 UIA 检测进程失败：{e}"))?;
-                *guard = Some(child);
-            }
-            let req_line = format!("{}|{}\n", hwnd as isize, mode);
-            let res = (|| -> std::io::Result<bool> {
-                let child = guard.as_mut().expect("uia worker exists");
-                let stdin = child.stdin.as_mut().ok_or_else(|| std::io::Error::other("no stdin"))?;
-                stdin.write_all(req_line.as_bytes())?;
-                stdin.flush()?;
-                let stdout = child.stdout.as_mut().ok_or_else(|| std::io::Error::other("no stdout"))?;
-                let mut buf = Vec::with_capacity(8);
-                let mut byte = [0u8; 1];
-                loop {
-                    let n = stdout.read(&mut byte)?;
-                    if n == 0 {
-                        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
-                    }
-                    if byte[0] == b'\n' {
-                        break;
-                    }
-                    if buf.len() < 16 {
-                        buf.push(byte[0]);
-                    }
-                }
-                Ok(String::from_utf8_lossy(&buf).trim() == "1")
-            })();
-            match res {
-                Ok(clicked) => Ok(clicked),
-                Err(_) => {
-                    if let Some(mut c) = guard.take() {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
-                    Ok(false)
-                }
-            }
-        })
-        .await
-        .map_err(|e| format!("检测任务异常：{e}"))?
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (state, decision);
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-fn copy_clipboard(text: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        if set_clipboard_text(&text) {
-            Ok(())
-        } else {
-            Err("写入系统剪贴板失败".into())
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = text;
-        Err("当前平台不支持剪贴板".into())
-    }
-}
-
-#[tauri::command]
 fn open_external(target: String) -> Result<(), String> {
     let t = target.trim();
     if t.is_empty() || t.chars().any(|c| c.is_control()) {
@@ -1604,7 +1598,7 @@ fn open_external(target: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        if t.starts_with("http://") || t.starts_with("https://") {
+        if t.starts_with("https://") {
             let after_scheme = t.split_once("://").map(|(_, rest)| rest).unwrap_or("");
             let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
             if host.is_empty()
@@ -1642,12 +1636,12 @@ fn open_external(target: String) -> Result<(), String> {
             }
             return Ok(());
         }
-        if t.starts_with("\\\\") || t.starts_with("//") {
-            return Err("不支持打开网络路径".into());
+        if t.starts_with("http://") || t.starts_with("\\\\") || t.starts_with("//") {
+            return Err("仅支持打开 https:// 网址或已存在的绝对本地目录".into());
         }
         let p = Path::new(t);
-        if !p.is_dir() {
-            return Err("仅支持打开已存在的本地目录".into());
+        if !p.is_absolute() || !p.is_dir() {
+            return Err("仅支持打开已存在的绝对本地目录".into());
         }
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("explorer.exe");
@@ -1712,6 +1706,7 @@ fn set_hotkey_enabled(app: AppHandle, state: State<Arc<RuntimeState>>, enabled: 
         }
         let _ = gs.unregister(HOTKEY_FALLBACK);
         state.hotkey_registered.store(false, Ordering::SeqCst);
+        state.hotkey_fallback.store(false, Ordering::SeqCst);
         false
     };
     let hk = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
@@ -1736,6 +1731,13 @@ fn set_hotkey(app: AppHandle, state: State<Arc<RuntimeState>>, hotkey: String) -
     }
     let cfg = state.cfg();
     let enabled = cfg.hotkey_enabled;
+    {
+        let mut cfg_guard = state.config.lock().map_err(|_| "配置状态锁异常".to_string())?;
+        let mut next = cfg_guard.clone();
+        next.hotkey = key.clone();
+        let saved = persist_config(&next)?;
+        *cfg_guard = saved;
+    }
     if enabled {
         let gs = app.global_shortcut();
         let old = state.hotkey.lock().map(|g| g.clone()).unwrap_or_else(|_| HOTKEY_STRING.to_string());
@@ -1743,9 +1745,12 @@ fn set_hotkey(app: AppHandle, state: State<Arc<RuntimeState>>, hotkey: String) -
         let _ = gs.unregister(HOTKEY_FALLBACK);
         state.hotkey_registered.store(false, Ordering::SeqCst);
         if gs.register(key.as_str()).is_err() {
-            // 恢复原热键
             let restored = register_hotkey_with_fallback(&app, &state);
             state.hotkey_registered.store(restored, Ordering::SeqCst);
+            if let Ok(mut cfg_guard) = state.config.lock() {
+                cfg_guard.hotkey = old.clone();
+                let _ = persist_config(&cfg_guard);
+            }
             return Err(format!("热键 {key} 无法使用，可能格式无效或已被其他程序占用。"));
         }
         state.hotkey_registered.store(true, Ordering::SeqCst);
@@ -1755,13 +1760,6 @@ fn set_hotkey(app: AppHandle, state: State<Arc<RuntimeState>>, hotkey: String) -
         *g = key.clone();
     }
     state.hotkey_fallback.store(false, Ordering::SeqCst);
-    {
-        let mut cfg_guard = state.config.lock().map_err(|_| "配置状态锁异常".to_string())?;
-        cfg_guard.hotkey = key.clone();
-        let updated = cfg_guard.clone();
-        drop(cfg_guard);
-        persist_config(&updated)?;
-    }
     Ok(json!({
         "hotkeyRegistered": state.hotkey_registered.load(Ordering::SeqCst),
         "hotkey": key,
@@ -1779,11 +1777,6 @@ fn notify_if_hidden(app: AppHandle, title: String, body: String) -> bool {
         notify(&app, &title, &body);
     }
     hidden
-}
-
-#[tauri::command]
-fn notify_now(app: AppHandle, title: String, body: String) {
-    notify(&app, &title, &body);
 }
 
 #[tauri::command]
@@ -1933,15 +1926,12 @@ pub fn run() {
             save_config,
             bridge_request,
             paste_to_gemini,
-            auto_allow_gemini_run_command,
-            copy_clipboard,
             open_external,
             pick_folder,
             get_system_status,
             set_hotkey_enabled,
             set_hotkey,
             notify_if_hidden,
-            notify_now,
             quit_app,
             start_window_drag,
             ensure_window_foreground,
@@ -1971,11 +1961,18 @@ pub fn run() {
                         if let Some(w) = handle_ev.get_webview_window("main") {
                             if let Ok(hwnd) = w.hwnd() {
                                 let parent = hwnd.0 as win32::HWND;
-                                // 仅当焦点确实滞留在外层宿主窗口上时才转发给 WebView2（不抢内部输入框焦点、不延迟重入）
-                                if unsafe { win32::GetFocus() } == parent {
+                                let focused = unsafe { win32::GetFocus() };
+                                if focused.is_null() || focused == parent {
                                     focus_webview_child(hwnd.0 as isize);
                                 }
                             }
+                        }
+                    }
+                    WindowEvent::ThemeChanged(_) => {
+                        let st = handle_ev.state::<Arc<RuntimeState>>();
+                        let c = st.cfg();
+                        if c.theme == "auto" {
+                            apply_window_theme(&handle_ev, &c);
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -2030,7 +2027,7 @@ pub fn run() {
                         let app = tray.app_handle();
                         hide_tray_menu(app);
                         if let Some(win) = app.get_webview_window("main") {
-                            if win.is_visible().unwrap_or(false) {
+                            if win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
                                 save_window_geometry(app);
                                 let _ = win.hide();
                             } else {

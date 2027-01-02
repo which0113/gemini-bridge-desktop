@@ -1,5 +1,5 @@
 """Gemini Bridge local service and owner control plane."""
 
-__version__ = "0.1.6"
-__plus_version__ = "0.1.6-plus.12"
-__plus_repo__ = "SDAS123F/Gemini-Bridge"
+__version__ = "0.7.0"
+__plus_version__ = "0.7.0"
+__plus_repo__ = "which0113/gemini-bridge-desktop"

@@ -1016,31 +1016,29 @@ def delete_checkpoint_vault_item(directory=None, ckpt_id: str = "") -> dict:
     idx = cdir / "index.json"
     if not idx.is_file():
         return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
-    try:
-        rows = json.loads(idx.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
-    if not isinstance(rows, list):
-        return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
-
-    kept = []
     removed_path = ""
     found = False
-    for row in rows:
-        if isinstance(row, dict) and str(row.get("id") or "") == cid:
-            found = True
-            removed_path = str(row.get("path") or "").strip()
-            continue
-        kept.append(row)
-    if found:
-        tmp = cdir / "index.json.tmp"
-        tmp.write_text(json.dumps(kept, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(idx)
-        if removed_path:
-            try:
-                p = Path(removed_path).resolve()
-                if p.is_file() and cdir in p.parents:
-                    p.unlink()
-            except OSError:
-                pass
+    with state_lock(cdir):
+        try:
+            rows = json.loads(idx.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
+        if not isinstance(rows, list):
+            return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
+        kept = []
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("id") or "") == cid:
+                found = True
+                removed_path = str(row.get("path") or "").strip()
+                continue
+            kept.append(row)
+        if found:
+            write_json(idx, kept)
+    if found and removed_path:
+        try:
+            p = Path(removed_path).resolve()
+            if p.is_file() and cdir in p.parents:
+                p.unlink()
+        except OSError:
+            pass
     return {"deleted": found, "id": cid, "memoryInfo": get_memory_summary(directory)}

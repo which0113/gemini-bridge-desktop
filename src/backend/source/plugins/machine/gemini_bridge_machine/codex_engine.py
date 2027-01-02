@@ -46,9 +46,16 @@ def find_invoke_codex_script() -> Path:
     )
 
 
+_CODEX_ID_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
+_PS_SMART_QUOTES = ("\u2018", "\u2019", "\u201a", "\u201b")
+
+
 def _ps_quote(value: str) -> str:
-    """PowerShell 单引号字面量安全转义（杜绝引号、$ 变量与反引号注入）。"""
-    return "'" + str(value).replace("'", "''") + "'"
+    """PowerShell 单引号字面量安全转义（同时防 ASCII 单引号与 Unicode 智能单引号及控制字符注入）。"""
+    text = str(value)
+    if any(ch in text for ch in ("\x00", "\r", "\n", *_PS_SMART_QUOTES)):
+        raise ValueError("Unsupported control or quote character in Codex argument.")
+    return "'" + text.replace("'", "''") + "'"
 
 
 def _cleanup_stale_runs(run_dir: Path) -> None:
@@ -86,6 +93,11 @@ def prepare_codex_command(
     if reasoning not in ("medium", "high"):
         raise ValueError("reasoning must be 'medium' or 'high'.")
     clean_model = (model or DEFAULT_CODEX_MODEL).strip() or DEFAULT_CODEX_MODEL
+    if not _CODEX_ID_RE.fullmatch(clean_model):
+        raise ValueError(f"Invalid Codex model identifier: {clean_model!r}")
+    clean_resume = (resume_id or "").strip()
+    if clean_resume and not _CODEX_ID_RE.fullmatch(clean_resume):
+        raise ValueError(f"Invalid Codex resume_id: {clean_resume!r}")
 
     script_path = find_invoke_codex_script()
     node_bin = shutil.which("node") or "node"
@@ -114,7 +126,6 @@ def prepare_codex_command(
         "--output-file",
         str(output_file),
     ]
-    clean_resume = (resume_id or "").strip()
     if clean_resume:
         args.extend(["--resume", clean_resume])
     if worktree and not clean_resume:
@@ -122,7 +133,11 @@ def prepare_codex_command(
     if ephemeral:
         args.append("--ephemeral")
 
-    command = "& " + " ".join([_ps_quote(node_bin), *(_ps_quote(a) for a in args)])
+    if os.name == "nt":
+        command = "& " + " ".join([_ps_quote(node_bin), *(_ps_quote(a) for a in args)])
+    else:
+        import shlex
+        command = " ".join([shlex.quote(node_bin), *(shlex.quote(a) for a in args)])
     meta = {
         "run_id": run_id,
         "workdir": str(workdir),

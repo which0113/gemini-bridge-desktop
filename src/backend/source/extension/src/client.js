@@ -16,11 +16,19 @@ let previewScenarios = [];
 async function ensureMock() {
   if (mockInstance) return mockInstance;
   if (!mockPromise) {
-    mockPromise = import("./mock_fixtures.js").then((mod) => {
-      previewScenarios = mod.SCENARIOS ?? [];
-      mockInstance = new mod.MockWorkbenchBackend("pending");
-      return mockInstance;
-    });
+    mockPromise = import("./mock_fixtures.js")
+      .then((mod) => {
+        previewScenarios = mod.SCENARIOS ?? [];
+        mockInstance = new mod.MockWorkbenchBackend("pending");
+        return mockInstance;
+      })
+      .catch((err) => {
+        mockPromise = null;
+        throw Object.assign(
+          new Error("当前构建未包含本地预览数据（mock_fixtures.js），请在扩展或桌面端内打开。"),
+          { code: "mock_unavailable", cause: err }
+        );
+      });
   }
   return mockPromise;
 }

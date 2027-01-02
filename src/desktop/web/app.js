@@ -80,37 +80,32 @@ const KIND_META = {
 
 const state = {
   cfg: null,
-  system: { version: '0.6.8', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
+  system: { version: '0.7.0', hotkeyRegistered: null, hotkey: HOTKEY_LABEL },
   dashboard: null,
   approvals: [],
   activities: [],
   lastError: '',
+  uiBanner: null,
   lastPollHHMM: '',
   page: 'overview',
   selectedProjectId: '',
   autoApprovedCount: 0,
+  autoApproveCredit: 0,
   updateInfo: null,
   updateChecking: false,
   seenApprovalIds: new Set(),
   seenActivityIds: null,
   lastActivitySeq: null,
   lastTotalToolCalls: null,
-  activeCallIds: new Set(),
-  activeCallSince: 0,
   lastTaskDoneId: null,
   activeGoal: null,
   goalCheckAt: 0,
-  goalNudgedKey: '',
   goalStalled: false,
   goalAutoSending: false,
-  goalNudgedAt: 0,
-  goalNudgedCount: 0,
-  goalFailBackoffUntil: 0,
-  runCmdCheckAt: 0,
-  runCmdChecking: false,
+  watcherPrefsDirty: false,
+  watcherPrefsSeq: 0,
   memory: { tab: 'memories', search: '', data: null, loading: false, loaded: false, error: '', reqSeq: 0 },
   pageSig: '',
-  navSig: '',
   navThumbReady: false,
   navThumbPage: '',
   hotkeyRecording: false,
@@ -122,7 +117,6 @@ const state = {
   activityRefreshing: false,
   connectorTimer: null,
   connectorSavedTimer: null,
-  toastTimer: null,
   modalMode: '',
   modalResolve: null,
   modalReturnFocus: null,
@@ -131,6 +125,9 @@ const state = {
 
 /* ---------------- 基础工具 ---------------- */
 
+function own(obj, key, fallback) {
+  return obj && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : fallback;
+}
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -380,29 +377,13 @@ async function applyRecordedHotkey(raw) {
     state.system.hotkeyRegistered = Boolean(res && res.hotkeyRegistered);
     state.system.hotkeyFallback = Boolean(res && res.hotkeyFallback);
     state.cfg = Object.assign({}, state.cfg, { hotkey: state.system.hotkey });
+    clearUiError();
     syncPageSig();
     updateHotkeyRecorderUi();
-    toast(`全局热键已更新为 ${displayHotkey(state.system.hotkey)}`, 'ok', 2000);
   } catch (e) {
     updateHotkeyRecorderUi();
-    toast('设置热键失败：' + friendlyError(e), 'danger', 3600);
+    showUiError('设置热键失败：' + friendlyError(e));
   }
-}
-
-function updateProjectPickerUi() {
-  const el = document.getElementById('projectPickerText');
-  if (el) el.textContent = state.selectedProjectId || '未登记项目';
-}
-
-async function chooseProject(id) {
-  if (!id) return;
-  state.selectedProjectId = String(id);
-  state.cfg = Object.assign({}, state.cfg, { currentProject: String(id) });
-  updateProjectPickerUi();
-  syncPageSig();
-  await saveConfig({ currentProject: String(id) });
-  syncPageSig();
-  toast(`当前项目已切换为 ${id}`, 'ok', 1800);
 }
 
 async function saveConnectorName(raw) {
@@ -415,10 +396,9 @@ async function saveConnectorName(raw) {
     return;
   }
   const prevName = state.cfg.connectorName;
-  const merged = Object.assign({}, state.cfg, { connectorName: name });
-  try {
-    const saved = await invoke('save_config', { config: merged });
-    state.cfg = saved || merged;
+  const saved = await saveConfig({ connectorName: name });
+  if (saved) {
+    clearUiError();
     syncPageSig();
     if (state.cfg.connectorName === name) {
       if (input) input.title = name;
@@ -430,29 +410,11 @@ async function saveConnectorName(raw) {
         state.connectorSavedTimer = setTimeout(() => hint.classList.remove('show'), 1600);
       }
     }
-  } catch (e) {
-    state.cfg = Object.assign({}, state.cfg, { connectorName: prevName });
-    syncPageSig();
-    if (input) input.value = prevName;
-    toast('保存连接器名称失败：' + friendlyError(e, 'save_config'), 'danger', 3600);
-  }
-}
-
-async function addProjectFlow() {
-  try {
-    const picked = await invoke('pick_folder', { defaultPath: '' });
-    if (!picked) return;
-    const before = new Set(((state.dashboard && state.dashboard.projects) || []).map((p) => String(p.id)));
-    await bridge('projects.add', { path: String(picked) });
-    await fetchBackend();
-    const list = (state.dashboard && state.dashboard.projects) || [];
-    const norm = (v) => String(v || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    const added = list.find((p) => !before.has(String(p.id))) || list.find((p) => norm(p.path) === norm(picked));
-    if (added) await chooseProject(String(added.id));
-    else toast('项目已添加，请重新选择', 'ok', 2200);
-    if (state.page === 'settings') { state.pageSig = ''; renderPage(true); }
-  } catch (e) {
-    toast('添加项目失败：' + friendlyError(e), 'danger', 3600);
+  } else {
+    if (input) {
+      input.value = prevName;
+      input.title = prevName;
+    }
   }
 }
 
@@ -487,7 +449,7 @@ function openPickerMenu(anchor, options, value, onSelect, config = {}) {
   Object.assign(menu.style, { left: `${Math.max(margin, left)}px`, top: `${top}px`, width: `${width}px` });
   anchor.setAttribute('aria-expanded', 'true');
 
-  const state = { menu, anchor, onClose: null, outsideClick: null };
+  const ps = { menu, anchor, onClose: null, outsideClick: null };
   const finish = (chosen) => {
     if (!pickerState) return;
     closePickerMenu();
@@ -523,15 +485,20 @@ function openPickerMenu(anchor, options, value, onSelect, config = {}) {
   const outsideClick = (e) => {
     if (pickerState && !menu.contains(e.target) && !anchor.contains(e.target)) finish();
   };
-  state.outsideClick = outsideClick;
-  state.onClose = () => {
+  const onViewportChange = () => { if (pickerState && pickerState.menu === menu) finish(); };
+  const onScroll = (e) => {
+    if (pickerState && pickerState.menu === menu && !menu.contains(e.target)) finish();
+  };
+  ps.outsideClick = outsideClick;
+  ps.onClose = () => {
     document.removeEventListener('mousedown', outsideClick, true);
+    document.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('resize', onViewportChange);
   };
-  const onViewportChange = () => { if (pickerState && pickerState.menu === menu) finish(); };
   document.addEventListener('mousedown', outsideClick, true);
+  document.addEventListener('scroll', onScroll, true);
   window.addEventListener('resize', onViewportChange);
-  pickerState = state;
+  pickerState = ps;
   requestAnimationFrame(() => setActive(selected));
 }
 
@@ -552,23 +519,40 @@ function applyTheme() {
 }
 let _configQueue = Promise.resolve();
 let _configPending = 0;
-function syncWatcherPrefs(patch) {
-  if (!patch || typeof patch !== 'object') return;
+function watcherPrefsPayload(src) {
+  if (!src || typeof src !== 'object') return {};
   const out = {};
-  if (typeof patch.goalModeEnabled === 'boolean') out.goalModeEnabled = patch.goalModeEnabled;
-  if (typeof patch.goalBackgroundUia === 'boolean') out.goalBackgroundUia = patch.goalBackgroundUia;
-  if (typeof patch.geminiRunCommandPolicy === 'string') {
-    const pol = patch.geminiRunCommandPolicy.trim().toLowerCase();
+  if (typeof src.goalModeEnabled === 'boolean') out.goalModeEnabled = src.goalModeEnabled;
+  if (typeof src.goalBackgroundUia === 'boolean') out.goalBackgroundUia = src.goalBackgroundUia;
+  if (typeof src.geminiRunCommandPolicy === 'string') {
+    const pol = src.geminiRunCommandPolicy.trim().toLowerCase();
     if (pol === 'allow' || pol === 'ask' || pol === 'deny') out.geminiRunCommandPolicy = pol;
+  } else if (typeof src.autoAllowGeminiRunCommand === 'boolean') {
+    out.geminiRunCommandPolicy = src.autoAllowGeminiRunCommand ? 'allow' : 'ask';
   }
-  if (typeof patch.connectorName === 'string' && patch.connectorName.trim()) {
-    out.connectorName = patch.connectorName.trim();
+  if (typeof src.connectorName === 'string' && src.connectorName.trim()) {
+    out.connectorName = src.connectorName.trim();
   }
-  if (Object.keys(out).length) {
-    bridge('settings.set', out).catch(() => {});
-  }
+  return out;
+}
+function syncWatcherPrefs(patch) {
+  const out = watcherPrefsPayload(patch);
+  if (!Object.keys(out).length) return;
+  const seq = ++state.watcherPrefsSeq;
+  state.watcherPrefsDirty = true;
+  bridge('settings.set', out)
+    .then(() => {
+      if (seq === state.watcherPrefsSeq) state.watcherPrefsDirty = false;
+    })
+    .catch(() => {
+      state.watcherPrefsDirty = true;
+    });
 }
 async function saveConfig(patch) {
+  const prevKeys = {};
+  if (state.cfg && patch) {
+    Object.keys(patch).forEach((k) => { prevKeys[k] = state.cfg[k]; });
+  }
   state.cfg = Object.assign({}, state.cfg, patch);
   syncWatcherPrefs(patch);
   _configPending++;
@@ -577,16 +561,20 @@ async function saveConfig(patch) {
     try {
       const saved = await invoke('save_config', { config: merged });
       if (_configPending === 1 && saved) state.cfg = saved;
-      return saved;
+      return saved || merged;
     } catch (e) {
-      toast('保存设置失败：' + friendlyError(e, 'save_config'), 'danger', 4500);
-      return state.cfg;
+      state.cfg = Object.assign({}, state.cfg, prevKeys);
+      applyTheme();
+      showUiError('保存设置失败：' + friendlyError(e, 'save_config'));
+      state.pageSig = '';
+      renderPage(true);
+      return null;
     } finally {
       _configPending = Math.max(0, _configPending - 1);
     }
   };
   const next = _configQueue.then(run, run);
-  _configQueue = next.catch(() => {});
+  _configQueue = next.catch(() => null);
   return next;
 }
 async function refreshSystemStatus() {
@@ -596,22 +584,40 @@ async function refreshSystemStatus() {
   } catch (_) { /* ignore */ }
 }
 
-/* ---------------- Toast / 声音 ---------------- */
+/* ---------------- 页内错误提示 / 声音 ---------------- */
 
-function toast(_text, _tone = 'ok', _duration = 2800) {
-  clearTimeout(state.toastTimer);
-  const el = document.getElementById('toast');
-  if (el) {
-    el.classList.remove('show');
-    el.hidden = true;
+function renderUiBanner() {
+  const pageEl = document.getElementById('page');
+  if (!pageEl) return;
+  let el = document.getElementById('uiErrorBanner');
+  if (!state.uiBanner || !state.uiBanner.text) {
+    if (el) el.remove();
+    return;
   }
+  const cls = 'inline-error' + (state.uiBanner.tone === 'warn' ? ' warn' : '');
+  const html = `<span>${esc(state.uiBanner.text)}</span><button type="button" class="btn ghost sm" data-action="dismiss-ui-error" aria-label="关闭提示">关闭</button>`;
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'uiErrorBanner';
+    el.setAttribute('role', 'alert');
+    const head = pageEl.querySelector('.page-head');
+    if (head && head.nextSibling) pageEl.insertBefore(el, head.nextSibling);
+    else if (head) pageEl.appendChild(el);
+    else pageEl.prepend(el);
+  }
+  el.className = cls;
+  el.innerHTML = html;
 }
-function hideToast() {
-  const el = document.getElementById('toast');
-  if (!el) return;
-  clearTimeout(state.toastTimer);
-  el.classList.remove('show');
-  setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 200);
+function showUiError(text, tone = 'danger') {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  state.uiBanner = { text: clean, tone: tone === 'warn' ? 'warn' : 'danger' };
+  renderUiBanner();
+}
+function clearUiError() {
+  if (!state.uiBanner) return;
+  state.uiBanner = null;
+  renderUiBanner();
 }
 
 let audioCtx = null;
@@ -669,6 +675,7 @@ function hideModal(result) {
 }
 
 function confirmDialog({ title, message, confirmLabel = '确定', destructive = false }) {
+  if (state.modalMode) hideModal(false);
   return new Promise((resolve) => {
     const backdrop = document.getElementById('backdrop');
     const dialog = document.getElementById('dialog');
@@ -680,7 +687,6 @@ function confirmDialog({ title, message, confirmLabel = '确定', destructive = 
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'dialogTitle');
     dialog.setAttribute('aria-describedby', 'dialogMessage');
-    hideToast();
     dialog.innerHTML = `
       <h3 class="dialog-title" id="dialogTitle">${esc(title)}</h3>
       <div class="dialog-body"><p class="dialog-message" id="dialogMessage">${esc(message)}</p></div>
@@ -699,6 +705,7 @@ function confirmDialog({ title, message, confirmLabel = '确定', destructive = 
 }
 
 function openMemoryEditor(rec) {
+  if (state.modalMode) hideModal(false);
   const backdrop = document.getElementById('backdrop');
   const dialog = document.getElementById('dialog');
   state.modalReturnFocus = document.activeElement;
@@ -707,7 +714,7 @@ function openMemoryEditor(rec) {
   const editing = Boolean(rec && rec.id);
   const kinds = [['pin', '置顶'], ['pitfall', '避坑'], ['asset', '资产'], ['fact', '事实']];
   const kindLabels = Object.fromEntries(kinds);
-  let selectedKind = rec && kindLabels[rec.kind] ? rec.kind : 'pin';
+  let selectedKind = rec && own(kindLabels, rec.kind, null) ? rec.kind : 'pin';
   // 所属项目下拉：默认「全局记忆」，并自动汇总已有记忆/项目中的项目名
   const projectMap = new Map([['global', '全局记忆']]);
   const addProject = (value) => {
@@ -727,7 +734,6 @@ function openMemoryEditor(rec) {
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'dialogTitle');
-  hideToast();
   dialog.innerHTML = `
     <h3 class="dialog-title" id="dialogTitle">${editing ? '编辑记忆' : '新建记忆'}</h3>
     <div class="dialog-body">
@@ -825,7 +831,7 @@ function openMemoryEditor(rec) {
       errEl.textContent = '';
       await bridge('memory.save', payload);
       hideModal(true);
-      toast(editing ? '记忆已更新' : '记忆已保存', 'ok');
+      clearUiError();
       await loadMemory(true);
       await refreshAndRender(false);
       if (state.page === 'memory') renderMemoryList();
@@ -839,7 +845,7 @@ function openMemoryEditor(rec) {
   saveBtn.onclick = save;
   dialog.querySelectorAll('input').forEach((input) => {
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); save(); }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); save(); }
     });
   });
   setTimeout(() => {
@@ -861,9 +867,15 @@ async function fetchBackend() {
     state.activities = [];
     return;
   }
+  if (_policyInFlightCount > 0 && state.dashboard && Array.isArray(state.dashboard.policies)) {
+    dash = Object.assign({}, dash, { policies: state.dashboard.policies });
+  }
   state.dashboard = dash;
   const svc = (dash && dash.service) || {};
   if (svc.state === 'ready') {
+    if (state.watcherPrefsDirty && state.cfg) {
+      syncWatcherPrefs(state.cfg);
+    }
     let pending = [];
     const pendingCount = Number(dash.pendingCount || 0);
     if (pendingCount > 0 || state.approvals.length > 0) {
@@ -876,19 +888,16 @@ async function fetchBackend() {
     }
     let decidedThisPoll = 0;
     if (state.cfg.autoApproveAll && pending.length) {
-      let lastApproved = null;
       for (const item of pending) {
         if (!item || !item.id) continue;
         try {
           await bridge('approvals.decide', { id: item.id, decision: 'allow_once' });
           state.autoApprovedCount += 1;
           decidedThisPoll += 1;
-          lastApproved = item;
         } catch (_) { /* 下一轮再试 */ }
       }
-      if (lastApproved) {
-        const label = snippet(lastApproved.summary || lastApproved.action || '本机操作', 26);
-        toast('已自动放行：' + label, 'ok', 1800);
+      if (decidedThisPoll > 0) {
+        state.autoApproveCredit += decidedThisPoll;
       }
       try {
         const a2 = await bridge('approvals.list');
@@ -903,8 +912,12 @@ async function fetchBackend() {
       const delta = curTotal - state.lastTotalToolCalls;
       state.lastTotalToolCalls = curTotal;
       if (state.cfg.autoApproveAll) {
-        const extra = Math.max(0, delta - decidedThisPoll);
+        const covered = Math.min(delta, state.autoApproveCredit);
+        state.autoApproveCredit -= covered;
+        const extra = Math.max(0, delta - covered);
         if (extra > 0) state.autoApprovedCount += extra;
+      } else {
+        state.autoApproveCredit = 0;
       }
     }
     const curActivitySeq = Number(dash.activitySeq || 0);
@@ -986,10 +999,8 @@ function geminiRunCmdPolicy() {
   return state.cfg && state.cfg.autoAllowGeminiRunCommand ? 'allow' : 'ask';
 }
 
-function checkGoalStallPromptOnly() {
-  // Goal auto-continue, rest-dialog dismissal, and Gemini Run Command auto-allow
-  // are executed by the service-managed Session-1 watcher (gb_watcher.py).
-  // The desktop UI only observes goal state to display the manual button.
+function shouldKeepBgPoll() {
+  return Boolean(state.cfg && (state.cfg.autoApproveAll || state.cfg.soundEnabled || state.cfg.taskDoneSound));
 }
 
 function buildGoalContinuePrompt(goal) {
@@ -1018,9 +1029,6 @@ async function checkGoalStall(dash, ready) {
   const activeCalls = (dash && dash.activeCalls) || [];
   if (!goal || goal.status !== 'active' || activeCalls.length > 0) {
     state.goalStalled = false;
-    state.goalNudgedKey = '';
-    state.goalNudgedAt = 0;
-    state.goalNudgedCount = 0;
     return;
   }
   const lastTool = dash && dash.lastToolCall;
@@ -1041,7 +1049,6 @@ function handleApprovalNotifications() {
   }
   const summary = snippet((first && (first.summary || first.action)) || '本机操作', 64);
   invoke('notify_if_hidden', { title: 'Gemini Bridge 待审批', body: summary }).catch(() => {});
-  if (state.booted && state.page !== 'approvals') toast('有新的本机操作待确认', 'warn', 2400);
 }
 
 const TASK_DONE_ACTIONS = new Set(['goal_finish', 'task_finish', 'task_done', 'complete_task']);
@@ -1096,12 +1103,10 @@ async function pollTick() {
     if (wasManual) {
       const ready = Boolean(state.dashboard && state.dashboard.service && state.dashboard.service.state === 'ready' && !state.lastError);
       const detail = state.lastError || '本机服务未就绪';
-      if (manualKind === 'reconnect') {
-        toast(ready ? '已重新连接到本机服务' : ('重新连接失败：' + detail), ready ? 'ok' : 'danger', ready ? 2200 : 4200);
-      } else if (manualKind === 'activity') {
-        if (!ready) toast('刷新失败：' + detail, 'danger', 3800);
-      } else {
-        toast(ready ? '已刷新' : ('刷新失败：' + detail), ready ? 'ok' : 'danger', ready ? 1500 : 3800);
+      if (ready) {
+        clearUiError();
+      } else if (state.page !== 'overview') {
+        showUiError((manualKind === 'reconnect' ? '重新连接失败：' : '刷新失败：') + detail);
       }
     }
   } finally {
@@ -1111,13 +1116,12 @@ async function pollTick() {
     }
     state.polling = false;
     clearTimeout(state.pollTimer);
-    const keepBgPoll = Boolean(state.cfg.autoApproveAll || state.cfg.goalModeEnabled || geminiRunCmdPolicy() !== 'ask');
-    if (document.hidden && !keepBgPoll) {
+    if (document.hidden && !shouldKeepBgPoll()) {
       state.pollTimer = 0;
       return;
     }
     const interval = document.hidden
-      ? (state.cfg.autoApproveAll ? 1500 : 4500)
+      ? (state.cfg.autoApproveAll ? 1500 : 4000)
       : (state.cfg.autoApproveAll ? 800 : (state.approvals.length ? 1000 : 1800));
     state.pollTimer = setTimeout(pollTick, interval);
   }
@@ -1191,7 +1195,10 @@ function go(page) {
   if (state.hotkeyRecording) cancelHotkeyRecording();
   const changed = state.page !== page;
   state.page = page;
-  if (changed) { state.pageSig = ''; state.navSig = ''; }
+  if (changed) {
+    state.pageSig = '';
+    clearUiError();
+  }
   renderNav();
   const scrollEl = document.getElementById('scroll');
   if (changed && scrollEl) scrollEl.scrollTop = 0;
@@ -1264,7 +1271,7 @@ function syncPageSig() {
 function renderPage(force, animate = false) {
   if (!state.cfg) return;
   if (state.hotkeyRecording && state.page === 'settings' && !force) return;
-  if (!force && state.page === 'settings' && document.activeElement && document.activeElement.id === 'connectorName') return;
+  if (!force && state.page === 'settings' && document.activeElement && (document.activeElement.id === 'connectorName' || document.activeElement.id === 'volumeSlider')) return;
   const sig = pageSignature();
   if (!force && sig === state.pageSig) return;
   const pageEl = document.getElementById('page');
@@ -1286,11 +1293,13 @@ function renderPage(force, animate = false) {
       (state.page === 'memory' && updateMemoryInPlace()) ||
       (state.page === 'permissions' && updatePermissionsInPlace());
     if (inPlace) {
+      renderUiBanner();
       state.pageSig = pageSignature();
       return;
     }
   }
   pageEl.innerHTML = builder();
+  renderUiBanner();
   state.pageSig = pageSignature();
   if (scrollEl) scrollEl.scrollTop = top;
   if (animate) {
@@ -1501,7 +1510,7 @@ function updateActivityCardOnly() {
           sumEl.remove();
         }
         const st = String(item.status || '');
-        const [stText, stCls] = map[st] || [st || '完成', 'muted'];
+        const [stText, stCls] = own(map, st, [st || '完成', 'muted']);
         if (stEl) {
           const nextCls = `status-text ${stCls}`;
           if (stEl.className !== nextCls) stEl.className = nextCls;
@@ -1523,7 +1532,7 @@ function activityRowHTML(item) {
     succeeded: ['成功', 'ok'], failed: ['失败', 'danger'], denied: ['已拒绝', 'danger'], running: ['执行中', 'accent'],
   };
   const st = String(item.status || '');
-  const [stText, stCls] = map[st] || [st || '完成', 'muted'];
+  const [stText, stCls] = own(map, st, [st || '完成', 'muted']);
   const summary = flatten(item.summary || '');
   return `<div class="activity-row">
     <div class="activity-main">
@@ -1641,7 +1650,7 @@ function memoryHTML() {
   const header = pageHeader('记忆',
     '<button type="button" class="btn primary sm" data-action="mem-new">新建记忆</button><button type="button" class="btn secondary sm" data-action="mem-open-dir">记忆文件夹</button>');
   const tabs = [['memories', '记忆'], ['checkpoints', '快照'], ['projects', '项目包']].map(([v, l]) =>
-    `<button type="button" role="tab" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
+    `<button type="button" role="tab" id="memTab-${v}" aria-controls="memList" aria-selected="${state.memory.tab === v}" class="${state.memory.tab === v ? 'selected' : ''}" data-mem-tab="${v}">${l}</button>`).join('');
   return `${header}
     <div class="toolbar">
       <div class="search-box">
@@ -1650,7 +1659,7 @@ function memoryHTML() {
       </div>
       <div class="seg mem-seg" role="tablist" aria-label="记忆视图">${tabs}</div>
     </div>
-    <div id="memList"></div>
+    <div id="memList" role="tabpanel" aria-labelledby="memTab-${esc(state.memory.tab)}"></div>
     <div class="card">
       <div class="mem-active-row">
         <div class="mem-active-title">自动防失忆</div>
@@ -1750,7 +1759,7 @@ function renderMemoryList(animate = false) {
     return;
   }
   out += items.slice(0, 40).map((m) => {
-    const [label, tone] = KIND_META[m.kind] || KIND_META.fact;
+    const [label, tone] = own(KIND_META, m.kind, KIND_META.fact);
     const tags = Array.isArray(m.tags) ? m.tags : (m.tags ? String(m.tags).split(/[,，]/).map((x) => x.trim()).filter(Boolean) : []);
     return `<div class="card">
       <div class="mem-card-head">
@@ -1778,7 +1787,7 @@ function buildMemoriesPrompt(records) {
   let used = header.length;
   const maxTotal = 5500;
   records.forEach((rec, idx) => {
-    const [label] = KIND_META[rec.kind] || KIND_META.fact;
+    const [label] = own(KIND_META, rec.kind, KIND_META.fact);
     const meta = `[${label} | 项目: ${rec.project || 'global'}]`;
     const lines = [`\n### ${idx + 1}. ${rec.title || ''} ${meta}`];
     if (rec.tags && rec.tags.length) lines.push(`标签：${rec.tags.join(', ')}`);
@@ -1806,22 +1815,22 @@ function buildCompactPrompt() {
 
 async function pasteAction(text, label, newChat = false, autoSend = false) {
   try {
-    const msg = await invoke('paste_to_gemini', {
+    await invoke('paste_to_gemini', {
       text,
       newChat: Boolean(newChat),
       paste: Boolean(state.cfg.pasteDirectlyIntoGemini),
       autoSend: Boolean(autoSend),
     });
-    toast(`${label}：${msg}`, 'ok', 3200);
+    clearUiError();
   } catch (e) {
-    toast(`${label} 失败：${friendlyError(e)}`, 'danger', 3600);
+    showUiError(`${label} 失败：${friendlyError(e)}`);
   }
 }
 
 async function injectCheckpoint(ckId, newChat) {
   const data = state.memory.data || {};
   const ck = (data.checkpoints || []).find((c) => c.id === ckId);
-  if (!ck) { toast('未找到该快照', 'danger'); return; }
+  if (!ck) { showUiError('未找到该快照'); return; }
   const prefix = mentionPrefix(state.cfg.connectorName);
   const wsNote = ck.workspace ? `（工作区：${ck.workspace}）` : '';
   try {
@@ -1835,14 +1844,14 @@ async function injectCheckpoint(ckId, newChat) {
     const prompt = `${prefix}以下是我从本机快照「${ck.title || ck.id}」（ID: ${ck.id}）${wsNote}注入的交接上下文，请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${body}\n`;
     await pasteAction(prompt, `快照 ${String(ck.title || ck.id).slice(0, 12)}`, newChat);
   } catch (e) {
-    toast('读取快照失败：' + friendlyError(e), 'danger', 3600);
+    showUiError('读取快照失败：' + friendlyError(e));
   }
 }
 
 async function injectMemory(memId, newChat) {
   const data = state.memory.data || {};
   const rec = (data.memories || []).find((m) => m.id === memId);
-  if (!rec) { toast('未找到该记忆', 'danger'); return; }
+  if (!rec) { showUiError('未找到该记忆'); return; }
   await pasteAction(buildMemoriesPrompt([rec]), `注入 ${String(rec.title || '').slice(0, 12)}`, newChat);
 }
 
@@ -1944,7 +1953,7 @@ function settingsHTML() {
   const c = state.cfg;
   const header = pageHeader('设置');
   const themeOpts = [['auto', '系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) =>
-    `<button type="button" role="radio" aria-checked="${c.theme === v}" aria-pressed="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
+    `<button type="button" role="radio" aria-checked="${c.theme === v}" class="${c.theme === v ? 'selected' : ''}" data-action="set-theme" data-theme="${v}">${l}</button>`).join('');
   const toggleRow = (title, key, value) => `<div class="row"><div class="row-left"><div class="row-title">${title}</div></div>
     <div class="row-control"><button type="button" class="switch ${value ? 'on' : ''}" role="switch" aria-checked="${Boolean(value)}" aria-label="${title}" data-setting-toggle="${key}"><span class="knob"></span></button></div></div>`;
   const upd = state.updateInfo;
@@ -1954,12 +1963,11 @@ function settingsHTML() {
   else if (upd && upd.error) { updTxt = `检查更新失败：${friendlyError(upd.error)}`; updCls = 'danger'; }
   else if (upd && upd.checked) { updTxt = `已是最新版本 v${state.system.version}`; updCls = 'ok'; }
   const vol = Math.max(0, Math.min(100, Number(c.soundVolume) || 0));
-  const projectName = state.selectedProjectId || '未登记项目';
   return `${header}
     <div class="section-title">通用</div>
     <div class="card tight" id="generalCard">
       <div class="row" id="appearanceRow"><div class="row-left"><div class="row-title">外观</div></div>
-        <div class="row-control"><div class="seg" id="themeSeg" role="group" aria-label="外观">${themeOpts}</div></div></div>
+        <div class="row-control"><div class="seg" id="themeSeg" role="radiogroup" aria-label="外观">${themeOpts}</div></div></div>
       ${toggleRow('待审批时播放提示音', 'soundEnabled', c.soundEnabled)}
       ${toggleRow('任务完成时播放提示音', 'taskDoneSound', c.taskDoneSound)}
       <div class="row volume-row"><div class="row-left"><div class="row-title">提示音量</div></div>
@@ -2007,7 +2015,7 @@ function settingsHTML() {
     <div class="group-footer">检查更新通过 GitHub Releases 获取版本。发现新版本时会打开下载页，由你手动下载安装。</div>
     <div class="card">
       <div class="settings-actions">
-        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${state.system.version}。关闭窗口后会最小化到托盘继续运行。</div></div>
+        <div><div class="card-title">关于</div><div class="card-desc">Gemini Bridge Desktop v${esc(state.system.version)}。关闭窗口后会最小化到托盘继续运行。</div></div>
         <button type="button" class="btn destructive sm" data-action="quit-app">退出应用</button>
       </div>
     </div>`;
@@ -2018,11 +2026,30 @@ function settingsHTML() {
 async function submitApproval(id, decision) {
   try {
     await bridge('approvals.decide', { id, decision });
-    toast(decision === 'deny' ? '已拒绝该操作' : '已批准并放行', 'ok');
+    clearUiError();
     await refreshAndRender(true);
   } catch (e) {
-    toast('审批提交失败：' + friendlyError(e), 'danger', 3500);
+    showUiError('审批提交失败：' + friendlyError(e));
   }
+}
+
+const _policyQueues = new Map();
+const _policySeqs = new Map();
+let _policyInFlightCount = 0;
+
+function enqueuePolicySave(pid, fn) {
+  const prev = _policyQueues.get(pid) || Promise.resolve();
+  _policyInFlightCount++;
+  const wrapped = async () => {
+    try {
+      return await fn();
+    } finally {
+      _policyInFlightCount = Math.max(0, _policyInFlightCount - 1);
+    }
+  };
+  const next = prev.then(wrapped, wrapped);
+  _policyQueues.set(pid, next.catch(() => {}));
+  return next;
 }
 
 async function bulkPolicy(decision, keepReadAllow) {
@@ -2030,6 +2057,8 @@ async function bulkPolicy(decision, keepReadAllow) {
   for (const entry of policies) {
     const pid = String(entry.projectId || '');
     if (!pid) continue;
+    const seq = (_policySeqs.get(pid) || 0) + 1;
+    _policySeqs.set(pid, seq);
     await enqueuePolicySave(pid, async () => {
       const rev = Number(entry.revision || 1);
       const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
@@ -2041,19 +2070,12 @@ async function bulkPolicy(decision, keepReadAllow) {
       }
       nextPolicy.plugins = plugins;
       const res = await bridge('policy.save', { projectId: pid, policy: nextPolicy, revision: rev });
-      entry.policy = (res && res.policy) || nextPolicy;
       if (res && Number.isFinite(Number(res.revision))) entry.revision = Number(res.revision);
+      if (_policySeqs.get(pid) === seq) {
+        entry.policy = (res && res.policy) || nextPolicy;
+      }
     });
   }
-}
-
-const _policyQueues = new Map();
-
-function enqueuePolicySave(pid, fn) {
-  const prev = _policyQueues.get(pid) || Promise.resolve();
-  const next = prev.then(fn, fn);
-  _policyQueues.set(pid, next.catch(() => {}));
-  return next;
 }
 
 async function setPolicyField(el) {
@@ -2077,16 +2099,11 @@ async function setPolicyField(el) {
     syncPageSig();
     saveConfig({ autoApproveAll: false }).then(() => syncPageSig()).catch(() => {});
   }
-  const prevPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
-  const nextPolicy = JSON.parse(JSON.stringify(entry.policy || {}));
-  if (key.startsWith('plugin:')) {
-    nextPolicy.plugins = Object.assign({}, nextPolicy.plugins || {}, { [key.split(':')[1]]: val });
-  } else {
-    nextPolicy[key] = val;
-  }
   // Optimistic UI: move the segmented thumb immediately, apply uniformly to all registered projects
   const snapshots = policies.map((p) => {
-    const prev = JSON.parse(JSON.stringify(p.policy || {}));
+    const targetPid = String(p.projectId || '');
+    const seq = (_policySeqs.get(targetPid) || 0) + 1;
+    _policySeqs.set(targetPid, seq);
     const next = JSON.parse(JSON.stringify(p.policy || {}));
     if (key.startsWith('plugin:')) {
       next.plugins = Object.assign({}, next.plugins || {}, { [key.split(':')[1]]: val });
@@ -2094,7 +2111,7 @@ async function setPolicyField(el) {
       next[key] = val;
     }
     p.policy = next;
-    return { p, prev, next: JSON.parse(JSON.stringify(next)) };
+    return { p, targetPid, seq, next: JSON.parse(JSON.stringify(next)) };
   });
   syncPageSig();
   const seg = el.closest('.seg');
@@ -2106,8 +2123,7 @@ async function setPolicyField(el) {
     });
     positionSegThumb(seg);
   }
-  snapshots.forEach(({ p, prev, next }) => {
-    const targetPid = String(p.projectId || '');
+  snapshots.forEach(({ p, targetPid, seq, next }) => {
     if (!targetPid) return;
     enqueuePolicySave(targetPid, async () => {
       const rev = Number(p.revision || el.dataset.revision || 1);
@@ -2119,14 +2135,16 @@ async function setPolicyField(el) {
             if (b.dataset.project === targetPid) b.dataset.revision = String(p.revision);
           });
         }
-        if (JSON.stringify(p.policy) === JSON.stringify(next) && res && res.policy) {
+        if (_policySeqs.get(targetPid) === seq && res && res.policy) {
           p.policy = res.policy;
         }
+        clearUiError();
         syncPageSig();
       } catch (e) {
-        p.policy = prev;
-        toast('保存权限失败：' + friendlyError(e), 'danger', 3600);
-        await refreshAndRender(true);
+        showUiError('保存权限失败：' + friendlyError(e));
+        if (_policySeqs.get(targetPid) === seq) {
+          await refreshAndRender(true);
+        }
       }
     });
   });
@@ -2224,10 +2242,8 @@ async function toggleSetting(key, el) {
   el.setAttribute('aria-checked', String(next));
   state.cfg = Object.assign({}, state.cfg, { [key]: next });
   syncPageSig();
-  await saveConfig({ [key]: next });
-  if (key === 'goalModeEnabled') {
-    bridge('settings.set', { goalModeEnabled: next }).catch(() => {});
-  }
+  const saved = await saveConfig({ [key]: next });
+  if (!saved) return;
   if (key === 'hotkeyEnabled') {
     if (!next) state.hotkeyRecording = false;
     try {
@@ -2240,10 +2256,18 @@ async function toggleSetting(key, el) {
     }
     updateHotkeyRecorderUi();
     if (next && state.system.hotkeyRegistered === false) {
-      toast('全局热键注册失败：可能已被其他程序占用', 'warn', 2600);
+      showUiError('全局热键注册失败：可能已被其他程序占用', 'warn');
+    } else {
+      clearUiError();
     }
   }
   syncPageSig();
+}
+
+const DEFAULT_RELEASES_URL = 'https://github.com/which0113/gemini-bridge-desktop/releases';
+function safeReleaseUrl(raw) {
+  const s = String(raw || '').trim();
+  return s.startsWith(DEFAULT_RELEASES_URL) ? s : DEFAULT_RELEASES_URL;
 }
 
 async function checkUpdate(force = false) {
@@ -2255,20 +2279,17 @@ async function checkUpdate(force = false) {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (res.status === 404) {
-      state.updateInfo = { checked: true, hasUpdate: false, latestVersion: '', error: force ? '暂无已发布版本' : '', releaseUrl: 'https://github.com/which0113/gemini-bridge-desktop/releases' };
+      state.updateInfo = { checked: true, hasUpdate: false, latestVersion: '', error: force ? '暂无已发布版本' : '', releaseUrl: DEFAULT_RELEASES_URL };
     } else if (!res.ok) {
       throw new Error('HTTP ' + res.status);
     } else {
       const rel = await res.json();
       const tag = String(rel.tag_name || '').replace(/^v/i, '');
       const cmp = compareVersions(tag, state.system.version);
-      state.updateInfo = { checked: true, hasUpdate: cmp > 0, latestVersion: tag, error: '', releaseUrl: rel.html_url || 'https://github.com/which0113/gemini-bridge-desktop/releases' };
-      if (cmp > 0) toast(`发现新版本 v${tag}`, 'warn', 4000);
-      else if (force) toast(`当前已是最新版本 v${state.system.version}`, 'ok', 2400);
+      state.updateInfo = { checked: true, hasUpdate: cmp > 0, latestVersion: tag, error: '', releaseUrl: safeReleaseUrl(rel.html_url) };
     }
   } catch (e) {
     state.updateInfo = Object.assign({}, state.updateInfo || {}, { checked: true, error: friendlyError(e) });
-    if (force) toast('检查更新失败：' + friendlyError(e), 'danger', 3200);
   } finally {
     state.updateChecking = false;
     if (state.page === 'settings') renderPage(true);
@@ -2296,15 +2317,26 @@ async function handleAction(action, el) {
       if (isBtn && el.isConnected) { el.disabled = false; el.textContent = oldText; }
       break;
     }
+    case 'dismiss-ui-error':
+      clearUiError();
+      break;
     case 'paste-mention':
       await pasteAction(mentionPrefix(state.cfg.connectorName), '@' + state.cfg.connectorName.replace(/^@+/, ''));
       break;
     case 'continue-goal': {
+      if (state.goalAutoSending) break;
       const prompt = buildGoalContinuePrompt(state.activeGoal);
       if (prompt) {
-        state.goalStalled = false;
-        await pasteAction(prompt, '继续 Goal', false, true);
-        renderPage(true);
+        state.goalAutoSending = true;
+        if (el) el.disabled = true;
+        try {
+          state.goalStalled = false;
+          await pasteAction(prompt, '继续 Goal', false, true);
+        } finally {
+          state.goalAutoSending = false;
+          if (el && el.isConnected) el.disabled = false;
+          renderPage(true);
+        }
       }
       break;
     }
@@ -2353,16 +2385,6 @@ async function handleAction(action, el) {
       await saveConfig(patch);
       break;
     }
-    case 'select-project': {
-      const id = el.dataset.project || '';
-      state.selectedProjectId = id;
-      state.cfg = Object.assign({}, state.cfg, { currentProject: id });
-      syncPageSig();
-      await saveConfig({ currentProject: id });
-      state.pageSig = '';
-      renderPage(true);
-      break;
-    }
     case 'set-theme': {
       const theme = el.dataset.theme;
       state.cfg = Object.assign({}, state.cfg, { theme });
@@ -2373,7 +2395,6 @@ async function handleAction(action, el) {
           const on = b.dataset.theme === theme;
           b.classList.toggle('selected', on);
           b.setAttribute('aria-checked', String(on));
-          b.setAttribute('aria-pressed', String(on));
         });
         positionSegThumb(seg);
       }
@@ -2386,18 +2407,6 @@ async function handleAction(action, el) {
       if (state.hotkeyRecording) cancelHotkeyRecording();
       else startHotkeyRecording();
       break;
-    case 'pick-project': {
-      const anchor = document.getElementById('projectPicker');
-      if (!anchor) break;
-      const projects = (state.dashboard && state.dashboard.projects) || [];
-      const opts = projects.map((p) => ({ value: String(p.id), label: String(p.id) }));
-      opts.push({ value: '__add_project__', label: '添加项目…' });
-      openPickerMenu(anchor, opts, state.selectedProjectId, (val) => {
-        if (val === '__add_project__') addProjectFlow();
-        else chooseProject(val);
-      }, { showCheck: false });
-      break;
-    }
     case 'test-approval-sound':
       playChime('normal', state.cfg.soundVolume);
       break;
@@ -2408,14 +2417,16 @@ async function handleAction(action, el) {
       await checkUpdate(true);
       break;
     case 'open-release':
-      await invoke('open_external', { target: (state.updateInfo && state.updateInfo.releaseUrl) || 'https://github.com/which0113/gemini-bridge-desktop/releases' }).catch(() => {});
+      await invoke('open_external', { target: safeReleaseUrl(state.updateInfo && state.updateInfo.releaseUrl) }).catch((e) => {
+        showUiError('无法打开发布页：' + friendlyError(e));
+      });
       break;
     case 'quit-app':
       await invoke('quit_app').catch(() => {});
       break;
     case 'mem-open-dir':
-      try { await bridge('memory.open_dir', { kind: 'memory' }); toast('已打开记忆文件夹', 'ok'); }
-      catch (e) { toast('打开目录失败：' + friendlyError(e), 'danger', 3200); }
+      try { await bridge('memory.open_dir', { kind: 'memory' }); clearUiError(); }
+      catch (e) { showUiError('打开目录失败：' + friendlyError(e)); }
       break;
     case 'mem-new':
       openMemoryEditor(null);
@@ -2440,12 +2451,12 @@ async function handleAction(action, el) {
       if (!ok) break;
       try {
         await bridge('memory.delete', { id: el.dataset.id });
-        toast('记忆已删除', 'ok');
+        clearUiError();
         state.memory.loaded = false;
         await loadMemory(true);
         await refreshAndRender(false);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('删除失败：' + friendlyError(e), 'danger', 3500); }
+      } catch (e) { showUiError('删除失败：' + friendlyError(e)); }
       break;
     }
     case 'mem-inject':
@@ -2465,12 +2476,12 @@ async function handleAction(action, el) {
       if (!ok) break;
       try {
         await bridge('memory.checkpoint_delete', { id: el.dataset.id });
-        toast('快照已删除', 'ok');
+        clearUiError();
         state.memory.loaded = false;
         await loadMemory(true);
         await refreshAndRender(false);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('删除失败：' + friendlyError(e), 'danger', 3500); }
+      } catch (e) { showUiError('删除失败：' + friendlyError(e)); }
       break;
     }
     case 'proj-inject':
@@ -2495,10 +2506,11 @@ async function handleAction(action, el) {
       applyLocal(next);
       try {
         await bridge('settings.set', { autoMemoryAnchor: next });
+        clearUiError();
         await refreshAndRender(false);
       } catch (e) {
         applyLocal(prev);
-        toast('切换失败：' + friendlyError(e), 'danger', 3200);
+        showUiError('切换失败：' + friendlyError(e));
       }
       break;
     }
@@ -2507,13 +2519,13 @@ async function handleAction(action, el) {
         const def = memoryInfo().memoryDir || '';
         const picked = await invoke('pick_folder', { defaultPath: def });
         if (!picked) break;
-        const res = await bridge('settings.set', { customMemoryDir: String(picked) });
-        toast(`已切换记忆库位置（同步 ${Number((res && res.migratedFiles) || 0)} 项数据）`, 'ok', 3200);
+        await bridge('settings.set', { customMemoryDir: String(picked) });
+        clearUiError();
         state.memory.loaded = false;
         await refreshAndRender(false);
         await loadMemory(true);
         if (state.page === 'memory') renderMemoryList();
-      } catch (e) { toast('更改位置失败：' + friendlyError(e), 'danger', 3600); }
+      } catch (e) { showUiError('更改位置失败：' + friendlyError(e)); }
       break;
     }
     default:
@@ -2559,11 +2571,11 @@ function bindEvents() {
       if (e.button !== 0 || isControl(e.target)) return;
       press = { x: e.clientX, y: e.clientY };
     });
-    // 按住后只要有位移即调用非阻塞原生拖动，避免拖动结束后无法立即再次拖动
+    // 按住后超过 4px 阈值再调用非阻塞原生拖动，避免轻点抖动误触拖动
     window.addEventListener('mousemove', (e) => {
       if (!press) return;
       if (!(e.buttons & 1)) { press = null; return; }
-      if (e.clientX === press.x && e.clientY === press.y) return;
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 4) return;
       press = null;
       try {
         if (TAURI.core && TAURI.core.invoke) {
@@ -2621,6 +2633,8 @@ function bindEvents() {
         });
         positionSegThumb(seg);
       }
+      const listEl = document.getElementById('memList');
+      if (listEl) listEl.setAttribute('aria-labelledby', `memTab-${v}`);
       syncPageSig();
       renderMemoryList(true);
       return;
@@ -2674,7 +2688,7 @@ function bindEvents() {
       return;
     }
     if (e.target && e.target.id === 'connectorName') {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         clearTimeout(state.connectorTimer);
         saveConnectorName(e.target.value);
@@ -2704,8 +2718,6 @@ function bindEvents() {
   });
   syncWindowFocus();
 
-  const toastEl = document.getElementById('toast');
-  if (toastEl) toastEl.addEventListener('click', hideToast);
   const backdrop = document.getElementById('backdrop');
   backdrop.addEventListener('mousedown', (e) => {
     if (e.target === backdrop && state.modalMode) hideModal(false);
@@ -2731,10 +2743,13 @@ function bindEvents() {
       if (e.key === 'Tab' && dialog) {
         const focusables = [...dialog.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
           .filter((el) => !el.disabled && el.offsetParent !== null);
-        if (!focusables.length) return;
+        if (!focusables.length) { e.preventDefault(); return; }
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        if (!dialog.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && document.activeElement === first) {
           e.preventDefault();
           last.focus();
         } else if (!e.shiftKey && document.activeElement === last) {
@@ -2804,7 +2819,7 @@ function bindEvents() {
   window.addEventListener('focus', focusScrollIfIdle);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      if (!state.cfg || (!state.cfg.autoApproveAll && !state.cfg.goalModeEnabled && geminiRunCmdPolicy() === 'ask')) {
+      if (!shouldKeepBgPoll()) {
         clearTimeout(state.pollTimer);
         state.pollTimer = 0;
       }

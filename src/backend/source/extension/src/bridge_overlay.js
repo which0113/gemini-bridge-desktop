@@ -202,7 +202,7 @@ const OVERLAY_CSS = `
   all: initial;
   display: block;
   width: 100%;
-  font: 13px/1.5 "Google Sans", "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font: 0.8125rem/1.5 "Microsoft YaHei UI", "Segoe UI Variable Text", "PingFang SC", system-ui, -apple-system, sans-serif;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -228,46 +228,46 @@ const OVERLAY_CSS = `
 }
 
 .gb-root {
-  --bg: #17191f;
-  --bg-grad: linear-gradient(180deg, rgba(28, 30, 38, 0.96) 0%, rgba(20, 22, 27, 0.98) 100%);
-  --bg-deep: #101217;
-  --bg-elev: #22252e;
-  --bg-hover: #2b2f3a;
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.145);
+  --bg: #1c1c1e;
+  --bg-grad: linear-gradient(180deg, rgba(34, 34, 38, 0.96) 0%, rgba(24, 24, 27, 0.98) 100%);
+  --bg-deep: #151517;
+  --bg-elev: #2c2c2e;
+  --bg-hover: #3a3a3c;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
-  --ink: #f1f3f8;
-  --ink-sec: #b9c0ce;
-  --ink-muted: #7f8798;
-  --cobalt: #3b71f3;
-  --cobalt-grad: linear-gradient(180deg, #4b80ff 0%, #3164e3 100%);
-  --cobalt-hover: linear-gradient(180deg, #5a8bff 0%, #3d70f0 100%);
-  --cobalt-soft: rgba(75, 128, 255, 0.14);
-  --cobalt-soft-grad: linear-gradient(155deg, rgba(75, 128, 255, 0.19) 0%, rgba(51, 103, 232, 0.08) 100%);
-  --cobalt-ink: #a4c6ff;
-  --ok: #6fd8a0;
-  --ok-soft: rgba(111, 216, 160, 0.14);
-  --warn: #f5c96e;
-  --warn-soft: rgba(245, 201, 110, 0.14);
+  --ink: #f5f5f7;
+  --ink-sec: #c7c7cc;
+  --ink-muted: #98989d;
+  --cobalt: #0a84ff;
+  --cobalt-grad: linear-gradient(180deg, #0974df 0%, #0062ce 100%);
+  --cobalt-hover: linear-gradient(180deg, #0063cc 0%, #0051a8 100%);
+  --cobalt-soft: #102a44;
+  --cobalt-soft-grad: linear-gradient(155deg, rgba(10, 132, 255, 0.19) 0%, rgba(9, 116, 223, 0.08) 100%);
+  --cobalt-ink: #64b0ff;
+  --ok: #32d74b;
+  --ok-soft: #122f1a;
+  --warn: #ff9f0a;
+  --warn-soft: #3a2a10;
   --auto: #e6b76c;
   --auto-ink: #f3d299;
   --auto-soft: rgba(230, 183, 108, 0.12);
   --auto-border: rgba(230, 183, 108, 0.30);
   --auto-glow: rgba(230, 183, 108, 0.24);
-  --danger: #f48c84;
-  --danger-soft: rgba(244, 140, 132, 0.13);
-  --danger-soft-grad: linear-gradient(155deg, rgba(238, 96, 86, 0.19) 0%, rgba(217, 48, 37, 0.08) 100%);
-  --danger-solid: linear-gradient(180deg, #e5493f 0%, #c92d23 100%);
+  --danger: #ff6961;
+  --danger-soft: #3b1b1b;
+  --danger-soft-grad: linear-gradient(155deg, rgba(255, 105, 97, 0.19) 0%, rgba(215, 0, 21, 0.08) 100%);
+  --danger-solid: linear-gradient(180deg, #c62828 0%, #b71c1c 100%);
   --code-accent: #f4cd78;
-  --diff-add-bg: rgba(111, 216, 160, 0.11);
-  --diff-add-ink: #82e3af;
-  --diff-del-bg: rgba(244, 140, 132, 0.12);
-  --diff-del-ink: #f89f97;
-  --diff-hunk-bg: rgba(138, 180, 248, 0.1);
-  --diff-hunk-ink: #a4c6ff;
+  --diff-add-bg: rgba(50, 215, 75, 0.13);
+  --diff-add-ink: #5ae270;
+  --diff-del-bg: rgba(255, 69, 58, 0.14);
+  --diff-del-ink: #ff7b73;
+  --diff-hunk-bg: rgba(10, 132, 255, 0.14);
+  --diff-hunk-ink: #64b0ff;
   --shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.28);
   --shadow-bar: 0 6px 20px -8px rgba(0, 0, 0, 0.45);
-  --mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   color: var(--ink);
   width: 100%;
@@ -276,42 +276,42 @@ const OVERLAY_CSS = `
 
 .gb-root[data-theme="light"] {
   --bg: #ffffff;
-  --bg-grad: linear-gradient(180deg, #ffffff 0%, #f9fafd 100%);
-  --bg-deep: #f3f6fb;
-  --bg-elev: #ebf0f8;
-  --bg-hover: #e1e8f3;
-  --border: rgba(15, 23, 42, 0.085);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --bg-grad: linear-gradient(180deg, #ffffff 0%, #f8f8fa 100%);
+  --bg-deep: #f2f2f7;
+  --bg-elev: #e9e9ee;
+  --bg-hover: #dfdfe6;
+  --border: rgba(28, 28, 30, 0.09);
+  --border-strong: rgba(28, 28, 30, 0.17);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ink: #11141c;
-  --ink-sec: #485060;
-  --ink-muted: #727b8e;
-  --cobalt: #3367e8;
-  --cobalt-grad: linear-gradient(180deg, #4276f5 0%, #2a5cd9 100%);
-  --cobalt-hover: linear-gradient(180deg, #4f81fa 0%, #3466e5 100%);
-  --cobalt-soft: rgba(51, 103, 232, 0.1);
-  --cobalt-soft-grad: linear-gradient(155deg, rgba(51, 103, 232, 0.12) 0%, rgba(51, 103, 232, 0.04) 100%);
-  --cobalt-ink: #1f4ec7;
-  --ok: #1d7a4a;
-  --ok-soft: rgba(29, 122, 74, 0.11);
-  --warn: #9f5900;
-  --warn-soft: rgba(217, 130, 14, 0.13);
+  --ink: #1c1c1e;
+  --ink-sec: #48484a;
+  --ink-muted: #5c5c61;
+  --cobalt: #007aff;
+  --cobalt-grad: linear-gradient(180deg, #0071ec 0%, #0062ce 100%);
+  --cobalt-hover: linear-gradient(180deg, #0062ce 0%, #0051a8 100%);
+  --cobalt-soft: #e5f1ff;
+  --cobalt-soft-grad: linear-gradient(155deg, rgba(0, 122, 255, 0.12) 0%, rgba(0, 122, 255, 0.04) 100%);
+  --cobalt-ink: #0062ce;
+  --ok: #1f7a37;
+  --ok-soft: #e6f6ea;
+  --warn: #a95500;
+  --warn-soft: #fff4e5;
   --auto: #9c6a18;
   --auto-ink: #7d530e;
   --auto-soft: rgba(168, 114, 24, 0.10);
   --auto-border: rgba(168, 114, 24, 0.28);
   --auto-glow: rgba(168, 114, 24, 0.18);
-  --danger: #c6352e;
-  --danger-soft: rgba(198, 53, 46, 0.1);
-  --danger-soft-grad: linear-gradient(155deg, rgba(217, 48, 37, 0.12) 0%, rgba(217, 48, 37, 0.04) 100%);
-  --danger-solid: linear-gradient(180deg, #df3f35 0%, #c1281e 100%);
+  --danger: #d70015;
+  --danger-soft: #ffebea;
+  --danger-soft-grad: linear-gradient(155deg, rgba(215, 0, 21, 0.12) 0%, rgba(215, 0, 21, 0.04) 100%);
+  --danger-solid: linear-gradient(180deg, #c62828 0%, #b71c1c 100%);
   --code-accent: #8f4f00;
-  --diff-add-bg: rgba(29, 122, 74, 0.1);
-  --diff-add-ink: #17603b;
-  --diff-del-bg: rgba(198, 53, 46, 0.1);
-  --diff-del-ink: #a5241e;
-  --diff-hunk-bg: rgba(51, 103, 232, 0.08);
-  --diff-hunk-ink: #2758d4;
+  --diff-add-bg: rgba(31, 122, 55, 0.11);
+  --diff-add-ink: #16612b;
+  --diff-del-bg: rgba(215, 0, 21, 0.10);
+  --diff-del-ink: #a80010;
+  --diff-hunk-bg: rgba(0, 122, 255, 0.09);
+  --diff-hunk-ink: #0062ce;
   --shadow: 0 14px 36px -10px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.06);
   --shadow-bar: 0 4px 14px -6px rgba(15, 23, 42, 0.1);
 }
@@ -821,7 +821,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   color: var(--cobalt-ink);
 }
 .gb-split-opt-hint {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--ink-muted);
   line-height: 1.35;
 }
@@ -861,16 +861,17 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -4px -5px -4px -2px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
   color: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1;
-  opacity: 0.72;
+  opacity: 0.8;
 }
 .gb-prefix-del:hover:not(:disabled) {
   opacity: 1;
@@ -933,6 +934,20 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 
 @media (prefers-reduced-motion: reduce) {
   .gb-spinner { animation: none; }
+}
+
+@media (prefers-contrast: more) {
+  .gb-root {
+    --border: rgba(255, 255, 255, 0.28);
+    --border-strong: rgba(255, 255, 255, 0.45);
+    --ink-muted: #c7c7cc;
+  }
+  .gb-root[data-theme="light"] {
+    --border: rgba(28, 28, 30, 0.28);
+    --border-strong: rgba(28, 28, 30, 0.48);
+    --ink-muted: #3a3a3c;
+  }
+  :focus-visible { outline-width: 3px; }
 }
 
 /* ========================================================
@@ -1157,11 +1172,11 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 .gb-proj-default {
   flex: none;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 550;
   color: var(--ink-muted);
 }
@@ -6080,38 +6095,10 @@ function normalizeBridgeOrigin(rawOrigin) {
   }
 }
 
-function isBridgeTransferCommandCard(card, bridgeOrigin) {
-  if (!card?.isGemBanner) return false;
-  const source = normalizeConsentSource(card.source);
-  if (!GEM_BANNER_CMD_SOURCES.has(source)) return false;
-  const expectedOrigin = normalizeBridgeOrigin(bridgeOrigin);
-  if (!expectedOrigin) return false;
-  const cmd = String(card.commandText || card.detailText || "").trim();
-  if (!cmd || !TRANSFER_CMD_TOOL_RE.test(cmd) || TRANSFER_CMD_DANGER_RE.test(cmd)) return false;
-
-  // 剥离 User-Agent 字符串与 sed 文本替换参数中的非请求 URL，避免误判合法中转命令
-  const stripped = cmd
-    .replace(/(?:^|\s)(?:-A|--user-agent)(?:\s+|=)(?:'[^']*'|"[^"]*")/gi, " ")
-    .replace(/\bsed\s+(?:-[a-zA-Z]+\s+)*(?:'[^']*'|"[^"]*")/g, " ");
-  const urls = stripped.match(/https?:\/\/[^\s"'`<>|;)]+/gi) || [];
-  if (urls.length === 0) return false;
-  for (const rawUrl of urls) {
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.origin !== expectedOrigin) return false;
-      if (!TRANSFER_TICKET_PATH_RE.test(parsed.pathname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function isBridgeConsentCard(card, allowedNames = [], options = {}) {
+export function isBridgeConsentCard(card, allowedNames = []) {
   if (!card) return false;
   const source = normalizeConsentSource(card.source);
   if (!source) return false;
-  if (isBridgeTransferCommandCard(card, options?.bridgeOrigin)) return true;
   const allowed = (Array.isArray(allowedNames) ? allowedNames : [allowedNames])
     .map(normalizeConsentSource)
     .filter(Boolean);
@@ -6906,9 +6893,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const overlayInstanceId = `gb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  // 在扩展隔离世界内直接替换旧实例，不经过页面可伪造的 document CustomEvent
   try {
-    if (typeof CustomEvent === "function" && typeof document.dispatchEvent === "function") {
-      document.dispatchEvent(new CustomEvent("gemini-bridge:overlay-replace", { detail: { instanceId: overlayInstanceId } }));
+    const prev = globalThis.__GB_OVERLAY_ACTIVE__;
+    if (prev && prev.id !== overlayInstanceId && typeof prev.destroy === "function") {
+      prev.destroy();
     }
   } catch {}
   for (const staleHost of [...document.querySelectorAll("[data-gemini-bridge-host]")]) {
@@ -7040,7 +7029,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   bottomRoot.addEventListener("mouseenter", onIslandMouseEnter);
   bottomRoot.addEventListener("mouseleave", onIslandMouseLeave);
 
-  const DEFAULT_REPO_URL = "https://github.com/SDAS123F/Gemini-Bridge";
+  const DEFAULT_REPO_SLUG = "which0113/gemini-bridge-desktop";
+  const DEFAULT_REPO_URL = `https://github.com/${DEFAULT_REPO_SLUG}`;
+  function safeExternalHttpsUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return u.protocol === "https:" ? u.href : "";
+    } catch {
+      return "";
+    }
+  }
 
   function localExtensionVersion() {
     const plus = String(state.dashboard?.capabilities?.plusVersion ?? "").trim();
@@ -7320,6 +7318,56 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const PENDING_MEM_INJECT_KEY = "gemini_bridge_pending_mem_inject_v1";
+  function readPendingMemInjectStore() {
+    const extApi = globalThis.browser ?? globalThis.chrome;
+    const area = extApi?.storage?.session || extApi?.storage?.local;
+    if (!area) {
+      try {
+        return Promise.resolve(globalThis.sessionStorage?.getItem(PENDING_MEM_INJECT_KEY) || null);
+      } catch {
+        return Promise.resolve(null);
+      }
+    }
+    if (globalThis.browser?.storage?.session?.get || (area === globalThis.browser?.storage?.local && area.get)) {
+      return area.get(PENDING_MEM_INJECT_KEY).then((r) => r?.[PENDING_MEM_INJECT_KEY] ?? null).catch(() => null);
+    }
+    return new Promise((resolve) => {
+      try {
+        area.get([PENDING_MEM_INJECT_KEY], (r) => resolve(r?.[PENDING_MEM_INJECT_KEY] ?? null));
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  function writePendingMemInjectStore(val) {
+    const extApi = globalThis.browser ?? globalThis.chrome;
+    const area = extApi?.storage?.session || extApi?.storage?.local;
+    if (!area) {
+      try {
+        if (val == null) globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+        else globalThis.sessionStorage?.setItem(PENDING_MEM_INJECT_KEY, JSON.stringify(val));
+      } catch {}
+      return Promise.resolve();
+    }
+    if (val == null) {
+      try {
+        if (globalThis.browser?.storage?.session?.remove || area === globalThis.browser?.storage?.local) {
+          return area.remove(PENDING_MEM_INJECT_KEY).catch(() => {});
+        }
+        return new Promise((resolve) => { area.remove(PENDING_MEM_INJECT_KEY, () => resolve()); });
+      } catch {
+        return Promise.resolve();
+      }
+    }
+    try {
+      if (globalThis.browser?.storage?.session?.set || area === globalThis.browser?.storage?.local) {
+        return area.set({ [PENDING_MEM_INJECT_KEY]: val }).catch(() => {});
+      }
+      return new Promise((resolve) => { area.set({ [PENDING_MEM_INJECT_KEY]: val }, () => resolve()); });
+    } catch {
+      return Promise.resolve();
+    }
+  }
   const MV_KIND_META = {
     pin: { label: "📌 置顶", kind: "pin" },
     pitfall: { label: "⚠ 避坑", kind: "pitfall" },
@@ -7379,24 +7427,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let pendingMemInjectBusy = false;
   async function tryConsumePendingMemoryInject() {
     if (pendingMemInjectBusy || destroyed) return false;
-    let raw = null;
-    try {
-      raw = globalThis.sessionStorage?.getItem(PENDING_MEM_INJECT_KEY);
-    } catch {}
-    if (!raw) return false;
     let parsed = null;
     try {
-      parsed = JSON.parse(raw);
+      const raw = await readPendingMemInjectStore();
+      if (!raw) return false;
+      parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     } catch {
-      try {
-        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-      } catch {}
+      await writePendingMemInjectStore(null);
       return false;
     }
     if (!parsed || !parsed.promptText || Date.now() - Number(parsed.at || 0) > 25_000) {
-      try {
-        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-      } catch {}
+      await writePendingMemInjectStore(null);
       return false;
     }
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -7407,9 +7448,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return false;
     }
     pendingMemInjectBusy = true;
-    try {
-      globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-    } catch {}
+    await writePendingMemInjectStore(null);
     try {
       await fillComposerWithBridgePrompt(parsed.promptText, parsed.toastMsg || "已自动注入选中记忆，按回车发送即可");
       return true;
@@ -7428,12 +7467,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         return;
       }
     }
-    try {
-      globalThis.sessionStorage?.setItem(
-        PENDING_MEM_INJECT_KEY,
-        JSON.stringify({ promptText, toastMsg, fromPath: curPath, at: Date.now() })
-      );
-    } catch {}
+    await writePendingMemInjectStore({ promptText, toastMsg, fromPath: curPath, at: Date.now() });
     closeDrawerWithSmoothIsland();
     showToast("正在打开新对话并自动注入记忆…", "info");
     // 优先触发页面内原生的「新对话」SPA 跳转（极快不整页刷新），找不到再跳转 /app
@@ -7598,8 +7632,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const res = await transport.checkRepoUpdate(Boolean(force));
       if (destroyed) return res;
       const slug = String(res?.repoSlug ?? "");
-      const relUrl = String(res?.releaseUrl ?? "");
-      if ((slug && slug !== "SDAS123F/Gemini-Bridge") || /sword-new-new/i.test(relUrl)) {
+      const relUrl = safeExternalHttpsUrl(res?.releaseUrl);
+      if (slug && slug !== DEFAULT_REPO_SLUG) {
         state.repoUpdate.checked = true;
         state.repoUpdate.hasUpdate = false;
         state.repoUpdate.info = null;
@@ -7613,13 +7647,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           res.hasUpdate ?? (curVer && latestVer && compareReleaseVersions(latestVer, curVer) > 0)
         );
         state.repoUpdate.hasUpdate = hasNew;
-        state.repoUpdate.info = res;
+        state.repoUpdate.info = { ...res, releaseUrl: relUrl };
         state.repoUpdate.error = "";
         if (force) {
           showToast(
             hasNew
-              ? `发现 SDAS123F 增强版（非原版）新版本 v${latestVer.replace(/^v/i, "")}`
-              : `当前已是 SDAS123F 增强版最新（v${curVer.replace(/^v/i, "")}）`,
+              ? `发现 Gemini Bridge Desktop 新版本 v${latestVer.replace(/^v/i, "")}`
+              : `当前已是最新版本（v${curVer.replace(/^v/i, "")}）`,
             hasNew ? "info" : "ok"
           );
         }
@@ -7663,7 +7697,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         hasUpdate: false,
       };
       showToast(
-        `已自动更新至 SDAS123F 增强版 v${String(res?.version || targetVer).replace(/^v/i, "")}！正在重载扩展…`,
+        `已自动更新至 Gemini Bridge Desktop v${String(res?.version || targetVer).replace(/^v/i, "")}！正在重载扩展…`,
         "ok"
       );
       renderTop();
@@ -7701,10 +7735,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       runRepoApplyUpdate();
     });
 
-    const notesLink = info.releaseUrl
+    const safeNotesUrl = safeExternalHttpsUrl(info.releaseUrl);
+    const notesLink = safeNotesUrl
       ? el("a", {
           class: "gb-version-link",
-          href: info.releaseUrl,
+          href: safeNotesUrl,
           target: "_blank",
           rel: "noopener noreferrer",
           text: "更新说明",
@@ -7714,11 +7749,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return el("div", { class: "gb-update-banner", "data-section": "repo-update-banner" }, [
       el("div", { class: "gb-update-info" }, [
         el("div", { class: "gb-update-title" }, [
-          el("span", { text: `发现 SDAS123F 增强版更新 · v${latestVer}` }),
+          el("span", { text: `发现 Gemini Bridge 更新 · v${latestVer}` }),
         ]),
         el("div", {
           class: "gb-update-sub",
-          text: `来自 SDAS123F/Gemini-Bridge（非 Sword-New-New 原版 · 当前 v${curVer || "0.1.6"}）· 自动保留本地配置与记忆库`,
+          text: `来自 ${DEFAULT_REPO_SLUG}（当前 v${curVer || "0.6.8"}）· 自动保留本地配置与记忆库`,
         }),
       ]),
       el("div", { class: "gb-update-actions" }, [notesLink, applyBtn].filter(Boolean)),
@@ -7733,7 +7768,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       href: DEFAULT_REPO_URL,
       target: "_blank",
       rel: "noopener noreferrer",
-      text: "GitHub (SDAS123F)",
+      text: "GitHub",
     });
 
     const actionNodes = [];
@@ -8250,6 +8285,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!state.approvalSound && !state.approvalPopup) return false;
     const dash = state.dashboard;
     if (!dash || dash?.service?.state !== "ready") return false;
+    // Goal 模式启用时由自动续跑接管，不重复弹手动继续提示
+    if (dash?.preferences?.goalModeEnabled === true) return false;
     try {
       const responses = queryModelResponseNodes();
       if (!responses || responses.length === 0) return false;
@@ -15068,16 +15105,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return { handled, fileName: file.name };
   }
 
+  // 在扩展隔离世界保存受信任的路径映射，禁止回读可能被页面篡改的轻 DOM 属性
+  const trustedPathTargets = new WeakMap();
+
   function createPathAttachButton(targetPath) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "gb-path-reveal-btn";
     btn.setAttribute("data-gb-path-attach", "1");
-    btn.setAttribute("data-gb-path", targetPath);
     btn.setAttribute("data-state", "idle");
     btn.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${targetPath}`);
     btn.setAttribute("aria-label", `附带进输入框 ${targetPath}`);
     btn.append(svgIcon("paperclip", 12));
+    trustedPathTargets.set(btn, targetPath);
 
     let resetTimer = null;
     btn.addEventListener("click", async (event) => {
@@ -15090,7 +15130,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!canAttachPath()) return;
       clearTimeout(resetTimer);
       btn.setAttribute("data-state", "busy");
-      const currentPath = btn.getAttribute("data-gb-path") || targetPath;
+      const currentPath = trustedPathTargets.get(btn) || targetPath;
       try {
         const fileData = await transport.readAttachment(currentPath, state.selectedProjectId || null);
         await attachLocalFileToComposer(fileData);
@@ -15120,11 +15160,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     btn.type = "button";
     btn.className = "gb-path-reveal-btn";
     btn.setAttribute("data-gb-path-reveal", "1");
-    btn.setAttribute("data-gb-path", targetPath);
     btn.setAttribute("data-state", "idle");
     btn.setAttribute("title", `在文件管理器中显示：${targetPath}`);
     btn.setAttribute("aria-label", `在文件管理器中显示 ${targetPath}`);
     btn.append(svgIcon("folder", 12));
+    trustedPathTargets.set(btn, targetPath);
 
     let resetTimer = null;
     btn.addEventListener("click", async (event) => {
@@ -15138,7 +15178,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!canRevealPath()) return;
       clearTimeout(resetTimer);
       btn.setAttribute("data-state", "busy");
-      const currentPath = btn.getAttribute("data-gb-path") || targetPath;
+      const currentPath = trustedPathTargets.get(btn) || targetPath;
       try {
         await transport.revealPath(currentPath, state.selectedProjectId || null);
         setRevealButtonVisual(btn, "ok");
@@ -15246,8 +15286,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       if (wantReveal) {
         if (existingReveal) {
-          if (existingReveal.getAttribute("data-gb-path") !== resolvedPath) {
-            existingReveal.setAttribute("data-gb-path", resolvedPath);
+          if (trustedPathTargets.get(existingReveal) !== resolvedPath) {
+            trustedPathTargets.set(existingReveal, resolvedPath);
             existingReveal.setAttribute("title", `在文件管理器中显示：${resolvedPath}`);
             existingReveal.setAttribute("aria-label", `在文件管理器中显示 ${resolvedPath}`);
           }
@@ -15262,8 +15302,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       if (wantAttach) {
         if (existingAttach) {
-          if (existingAttach.getAttribute("data-gb-path") !== resolvedPath) {
-            existingAttach.setAttribute("data-gb-path", resolvedPath);
+          if (trustedPathTargets.get(existingAttach) !== resolvedPath) {
+            trustedPathTargets.set(existingAttach, resolvedPath);
             existingAttach.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${resolvedPath}`);
             existingAttach.setAttribute("aria-label", `附带进输入框 ${resolvedPath}`);
           }
@@ -15944,7 +15984,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (destroyed) return;
     destroyed = true;
     for (const id of overlayTimers) clearTimeout(id);
-    document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
+    if (globalThis.__GB_OVERLAY_ACTIVE__?.id === overlayInstanceId) {
+      delete globalThis.__GB_OVERLAY_ACTIVE__;
+    }
     unsubSkipStorage?.();
     unsubApprovalSoundStorage?.();
     unsubApprovalSoundVolumeStorage?.();
@@ -16005,11 +16047,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     bottomHost.remove();
   }
 
-  const onOverlayReplace = (ev) => {
-    if (ev?.detail?.instanceId === overlayInstanceId) return;
-    destroyOverlay();
-  };
-  document.addEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
+  globalThis.__GB_OVERLAY_ACTIVE__ = { id: overlayInstanceId, destroy: destroyOverlay };
 
   // 若刚通过「🚀 新对话注入」跳到新页面，挂载后自动消费待注入记忆
   setTimeout(() => {

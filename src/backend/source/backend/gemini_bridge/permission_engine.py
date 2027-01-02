@@ -375,10 +375,10 @@ class Permissions:
                 if interrupted := self.owner_interruption(db, cid, tool, scope, session):
                     return interrupted
                 snap_payload = {"signature": signature, "permissions": scope.permissions}
+                if name == "run_command":
+                    snap_payload["replyNotice"] = approval_notice(a["command"])
                 if session:
                     snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
-                    if name == "run_command":
-                        snap_payload["replyNotice"] = approval_notice(a["command"])
                 aid = self.store.enqueue(
                     db,
                     self.instance,
@@ -475,7 +475,22 @@ class Permissions:
     def bind_job(self, stop, state):
         call_id, approval_id, cid = executing_job.get()
         self.store.bind_local_job(self.instance, call_id, approval_id, cid)
-        self.local_jobs[call_id] = (stop, state)
+        existing = self.local_jobs.get(call_id)
+        if existing is None:
+            self.local_jobs[call_id] = (stop, state)
+        else:
+            prev_stop, prev_state = existing
+
+            async def _combined_stop():
+                await prev_stop()
+                await stop()
+
+            def _combined_state():
+                s1 = prev_state()
+                s2 = state()
+                return "running" if (s1 == "running" or s2 == "running") else s2
+
+            self.local_jobs[call_id] = (_combined_stop, _combined_state)
 
     async def monitor_jobs(self):
         while True:
@@ -690,15 +705,20 @@ class Permissions:
             )
 
     async def _wait_for_approval(self, cid, aid, wait_seconds):
-        """Poll SQLite briefly so quick local approvals finish within the same MCP round-trip."""
+        """Poll SQLite briefly (read-only unless expired) so quick local approvals finish in-band."""
         if wait_seconds <= 0:
             return None
         deadline = time.monotonic() + wait_seconds
         row = None
         while True:
-            with self.store.tx() as db:
-                self.store.expire(db)
+            with self.store.readonly_tx() as db:
                 row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
+            if not row or row["status"] not in _ACTIVE_APPROVAL_STATES:
+                return row
+            if row["expires"] is not None and float(row["expires"]) <= time.time():
+                with self.store.tx() as db:
+                    self.store.expire(db)
+                    row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
                 if not row or row["status"] not in _ACTIVE_APPROVAL_STATES:
                     return row
             remaining = deadline - time.monotonic()
@@ -826,49 +846,68 @@ class Permissions:
         next_cleanup = next_sync = 0
         in_flight: dict[str, asyncio.Task] = {}
         max_concurrent_approvals = 4
-        while True:
-            try:
-                for done_aid in [k for k, t in in_flight.items() if t.done()]:
-                    task = in_flight.pop(done_aid)
-                    if not task.cancelled() and (exc := task.exception()):
-                        logger.exception("Approved task %s failed", done_aid, exc_info=exc)
-                if time.time() >= next_sync:
-                    self.sync_links()
-                    next_sync = time.time() + 5
-                with self.store.tx() as db:
-                    self.store.expire(db)
-                    if time.time() >= next_cleanup:
-                        cutoff = time.time() - 86400 * 7
-                        db.execute(
-                            "DELETE FROM approvals WHERE created<? AND status NOT IN ('approved','pending','running')",
-                            (cutoff,),
-                        )
-                        db.execute("DELETE FROM activity WHERE created<?", (cutoff,))
-                        next_cleanup = time.time() + 3600
+        try:
+            while True:
+                try:
+                    for done_aid in [k for k, t in in_flight.items() if t.done()]:
+                        task = in_flight.pop(done_aid)
+                        if not task.cancelled() and (exc := task.exception()):
+                            logger.exception("Approved task %s failed", done_aid, exc_info=exc)
+                    now = time.time()
+                    if now >= next_sync:
+                        await asyncio.to_thread(self.sync_links)
+                        next_sync = now + 5
                     slots = max(0, max_concurrent_approvals - len(in_flight))
-                    rows = (
-                        db.execute(
-                            "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT ?",
-                            (self.instance, slots + len(in_flight)),
-                        ).fetchall()
-                        if slots > 0
-                        else []
-                    )
-                dispatched = False
-                for row in rows:
-                    aid = row["id"]
-                    if aid in in_flight:
+                    need_cleanup = now >= next_cleanup
+                    with self.store.readonly_tx() as db:
+                        has_expired = bool(
+                            db.execute(
+                                "SELECT 1 FROM approvals WHERE status='pending' AND expires<=? LIMIT 1",
+                                (now,),
+                            ).fetchone()
+                        )
+                        rows = (
+                            db.execute(
+                                "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT ?",
+                                (self.instance, slots + len(in_flight)),
+                            ).fetchall()
+                            if slots > 0
+                            else []
+                        )
+                    if has_expired or need_cleanup:
+                        with self.store.tx() as db:
+                            if has_expired:
+                                self.store.expire(db)
+                            if need_cleanup:
+                                cutoff = now - 86400 * 7
+                                db.execute(
+                                    "DELETE FROM approvals WHERE created<? AND status NOT IN ('approved','pending','running')",
+                                    (cutoff,),
+                                )
+                                db.execute("DELETE FROM activity WHERE created<?", (cutoff,))
+                                next_cleanup = now + 3600
+                    dispatched = False
+                    for row in rows:
+                        aid = row["id"]
+                        if aid in in_flight:
+                            continue
+                        if len(in_flight) >= max_concurrent_approvals:
+                            break
+                        in_flight[aid] = asyncio.create_task(self.run_approved(row))
+                        dispatched = True
+                    if dispatched:
+                        await asyncio.sleep(0.02)
                         continue
-                    if len(in_flight) >= max_concurrent_approvals:
-                        break
-                    in_flight[aid] = asyncio.create_task(self.run_approved(row))
-                    dispatched = True
-                if dispatched:
-                    await asyncio.sleep(0.02)
-                    continue
-            except Exception:
-                logger.exception("Local approval worker failed")
-            await asyncio.sleep(0.06)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Local approval worker failed")
+                await asyncio.sleep(0.06)
+        finally:
+            for task in in_flight.values():
+                task.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight.values(), return_exceptions=True)
 
     def attach(self, app):
         if cancellation := getattr(self.mcp, "command_cancellation", None):

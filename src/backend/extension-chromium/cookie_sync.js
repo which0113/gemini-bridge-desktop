@@ -30,6 +30,21 @@ function requestCookiesPermission() {
   });
 }
 
+function revokeCookiesPermission() {
+  const query = { permissions: ["cookies"], origins: ["<all_urls>"] };
+  if (!ext?.permissions?.remove) return Promise.resolve();
+  if (globalThis.browser?.permissions?.remove) {
+    return ext.permissions.remove(query).catch(() => {});
+  }
+  return new Promise((resolve) => {
+    try {
+      ext.permissions.remove(query, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
 function getAllCookies() {
   if (globalThis.browser?.cookies?.getAll) {
     return ext.cookies.getAll({});
@@ -78,7 +93,12 @@ syncBtn.addEventListener("click", async () => {
       return;
     }
     setStatus("正在读取当前浏览器 Cookies 并写入本机内置浏览器…");
-    const cookies = await getAllCookies();
+    let cookies;
+    try {
+      cookies = await getAllCookies();
+    } finally {
+      await revokeCookiesPermission();
+    }
     const res = await uploadCookiesToNative(cookies);
     const meta = {
       hasSynced: true,
@@ -86,9 +106,10 @@ syncBtn.addEventListener("click", async () => {
       syncedAt: Number(res?.syncedAt || Date.now() / 1000),
     };
     await saveMeta(meta);
-    setStatus(`同步成功：共导入 ${meta.count} 条 Cookies，内置浏览器下次访问自动生效。`, "ok");
+    setStatus(`同步成功：共导入 ${meta.count} 条 Cookies（已自动收回读取权限），内置浏览器下次访问自动生效。`, "ok");
     setTimeout(() => window.close(), 1300);
   } catch (err) {
+    await revokeCookiesPermission();
     setStatus(`同步失败：${err?.message || String(err)}`, "err");
     syncBtn.disabled = false;
     cancelBtn.disabled = false;

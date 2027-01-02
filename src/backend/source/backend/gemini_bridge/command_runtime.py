@@ -255,7 +255,7 @@ def register_commands(ctx):
     def resolve(resolver, cid, action, arguments):
         if action != "run_command":
             job = jobs.lookup(arguments["job_id"], cid)
-            return Scope(job.project, (), [], f"{action} {job.id}")
+            return Scope(job.project, ("command",), [], f"{action} {job.id}")
         command = arguments["command"]
         if not command.strip() or "\0" in command:
             raise ValueError("Provide a non-empty shell command without NUL characters.")

@@ -50,17 +50,21 @@ Keep documentation synchronized whenever behavior, UI, or configuration changes:
 
 - [ ] No secrets, tokens, personal absolute paths, or generated binaries (`tools/*.exe`, `*.log`, `config/GeminiBridgeMCPService.xml`) are staged.
 - [ ] Rust changes pass `cargo check` with zero warnings (`src/desktop/src-tauri`).
-- [ ] Python changes pass `python -m py_compile` on all modified files.
-- [ ] Tauri capabilities (`src/desktop/src-tauri/capabilities/default.json`) follow least privilege.
+- [ ] Python changes pass `python -m py_compile` and `python -m unittest discover -s tests -v`.
+- [ ] JavaScript changes pass `node --check` across `src/desktop/web/` and `src/backend/extension-chromium/`.
+- [ ] Tauri capabilities (`src/desktop/src-tauri/capabilities/{default,tray}.json`) follow least privilege.
+- [ ] `src/backend/extension-chromium/` and `src/backend/source/extension/src/` remain synchronized.
 - [ ] `CHANGELOG.md` and affected docs are updated.
 
 ## Release Process
 
-1. Update version numbers in:
-   - `src/desktop/package.json`
+1. Update version numbers in all version-parity files:
+   - `src/desktop/package.json` & `src/desktop/package-lock.json`
    - `src/desktop/src-tauri/Cargo.toml` (run `cargo check` to sync `Cargo.lock`)
    - `src/desktop/src-tauri/tauri.conf.json`
    - `src/desktop/web/app.js` (`state.system.version`)
+   - `src/backend/extension-chromium/manifest.json` & `src/backend/source/extension/manifest.{chromium,firefox}.json`
+   - `src/backend/source/backend/gemini_bridge/__init__.py` (`__version__`, `__plus_version__`)
 2. Update `CHANGELOG.md` and relevant docs.
 3. Commit and push to `main`.
 4. Create and push an annotated tag:
@@ -68,4 +72,4 @@ Keep documentation synchronized whenever behavior, UI, or configuration changes:
    git tag -a vX.Y.Z -m "Gemini Bridge Desktop vX.Y.Z"
    git push origin vX.Y.Z
    ```
-5. GitHub Actions (`.github/workflows/release.yml`) automatically builds the Windows NSIS installer and standalone executable and publishes the GitHub Release.
+5. GitHub Actions (`.github/workflows/release.yml`) verifies version parity and tests, builds the Windows NSIS installer and standalone executable, generates `SHA256SUMS.txt`, and publishes the GitHub Release.

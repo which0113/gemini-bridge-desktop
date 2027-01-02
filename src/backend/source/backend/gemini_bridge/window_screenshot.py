@@ -205,7 +205,7 @@ def register_window_screenshot(ctx):
         project, _, _ = resolver.projects.select(args.get("project"))
         title = args["window_title"]
         identity = find_window(title)
-        return Scope(project, ("read",), [], f"截取 Windows 窗口「{title}」并将图片返回给 Gemini。",
+        return Scope(project, ("plugin:machine",), [], f"截取 Windows 窗口「{title}」并将图片返回给 Gemini。",
                      window_identity=identity)
 
     def resolve_image(resolver, cid, action, args):

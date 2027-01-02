@@ -658,12 +658,19 @@ const handlers = {
       );
       const savedPolicy = saved?.policy ?? state.policyDraft;
       state.policyRevision = saved?.revision ?? state.policyRevision + 1;
-      // 统一权限：将相同策略同步保存到其他已登记项目，无需逐个配置
+      const currentEntry = allPolicies.find((e) => String(e?.projectId || "") === state.selectedProjectId);
+      const currentConnId = currentEntry?.connectionId || "";
+      // 统一权限：仅在同连接下同步通用权限开关，保留各项目独立的 tasks 白名单
       for (const entry of allPolicies) {
         const pid = String(entry?.projectId || "");
         if (!pid || pid === state.selectedProjectId) continue;
+        if (currentConnId && entry?.connectionId && entry.connectionId !== currentConnId) continue;
         try {
-          await saveProjectPolicy(pid, savedPolicy, Number(entry?.revision || 1));
+          const merged = {
+            ...savedPolicy,
+            ...(Array.isArray(entry?.policy?.tasks) ? { tasks: entry.policy.tasks } : {}),
+          };
+          await saveProjectPolicy(pid, merged, Number(entry?.revision || 1));
         } catch (_) {
           // 忽略单个项目同步失败，刷新后以后端为准
         }

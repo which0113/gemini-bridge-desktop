@@ -73,7 +73,16 @@ class OwnerAuth:
                 PRIMARY KEY(kind,k))""")
 
     def db(self):
-        return sqlite3.connect(self.database, timeout=5)
+        con = sqlite3.connect(self.database, timeout=5)
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA synchronous=NORMAL")
+        if not getattr(self, "_wal_ready", False):
+            try:
+                con.execute("PRAGMA journal_mode=WAL")
+                self._wal_ready = True
+            except sqlite3.OperationalError:
+                pass
+        return con
 
     @contextmanager
     def tx(self):
@@ -256,9 +265,21 @@ class OwnerAuth:
         return access if access and str(access.resource) == self.resource else None
 
     async def revoke_token(self, token):
+        subject = getattr(token, "subject", None)
         with self.tx() as db:
-            db.execute("DELETE FROM records WHERE client=? AND kind IN ('access','refresh','code','pending')",
-                       (token.client_id,))
+            if subject:
+                db.execute(
+                    "DELETE FROM records WHERE client=? AND kind IN ('access','refresh') "
+                    "AND json_extract(data,'$.subject')=?",
+                    (token.client_id, subject),
+                )
+            else:
+                key = digest(token.token) if getattr(token, "token", None) else ""
+                if key:
+                    db.execute(
+                        "DELETE FROM records WHERE client=? AND k=? AND kind IN ('access','refresh')",
+                        (token.client_id, key),
+                    )
 
     def purge_expired(self) -> int:
         """Delete expired records from SQLite and return removed row count."""

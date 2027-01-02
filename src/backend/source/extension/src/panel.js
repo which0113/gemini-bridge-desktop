@@ -650,13 +650,31 @@ const handlers = {
     renderPermissionsPanel($("panel-permissions"), state, handlers);
 
     try {
+      const allPolicies = Array.isArray(state.dashboard?.policies) ? state.dashboard.policies : [];
       const saved = await saveProjectPolicy(
         state.selectedProjectId,
         state.policyDraft,
         state.policyRevision
       );
-      state.policyRevision = saved?.revision ?? state.policyRevision + 1;
       const savedPolicy = saved?.policy ?? state.policyDraft;
+      state.policyRevision = saved?.revision ?? state.policyRevision + 1;
+      const currentEntry = allPolicies.find((e) => String(e?.projectId || "") === state.selectedProjectId);
+      const currentConnId = currentEntry?.connectionId || "";
+      // 统一权限：仅在同连接下同步通用权限开关，保留各项目独立的 tasks 白名单
+      for (const entry of allPolicies) {
+        const pid = String(entry?.projectId || "");
+        if (!pid || pid === state.selectedProjectId) continue;
+        if (currentConnId && entry?.connectionId && entry.connectionId !== currentConnId) continue;
+        try {
+          const merged = {
+            ...savedPolicy,
+            ...(Array.isArray(entry?.policy?.tasks) ? { tasks: entry.policy.tasks } : {}),
+          };
+          await saveProjectPolicy(pid, merged, Number(entry?.revision || 1));
+        } catch (_) {
+          // 忽略单个项目同步失败，刷新后以后端为准
+        }
+      }
       state.policyBaseline = JSON.stringify(savedPolicy);
       state.policyDraft = JSON.parse(state.policyBaseline);
       state.policyDirty = false;
@@ -1217,7 +1235,7 @@ function setupControls() {
   } catch {}
   applyTheme(savedTheme);
 
-  $("theme-toggle").addEventListener("click", () => {
+  $("theme-toggle")?.addEventListener("click", () => {
     const idx = THEME_CYCLE.indexOf(state.theme);
     const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
     applyTheme(next);

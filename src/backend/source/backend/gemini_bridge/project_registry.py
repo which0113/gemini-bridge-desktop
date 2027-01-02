@@ -55,6 +55,7 @@ class Projects:
     def __init__(self, config, root, bridge):
         self._snapshot = contextvars.ContextVar("project_registry_snapshot", default=None)
         self._config = json.loads(Path(config).read_text(encoding="utf-8"))
+        self._ephemeral_projects: set[str] = set()
         self.guard, self.protected = build_path_guard(root, bridge)
         self.sync_gemini_folders()
 
@@ -77,10 +78,21 @@ class Projects:
             while pid in projects:
                 pid = f"{base_name}-{suffix}"
                 suffix += 1
-            projects[pid] = {"root": str(guarded), "tasks": {}}
+            projects[pid] = {"root": str(guarded), "instructions": [], "tasks": {}}
+            self._ephemeral_projects.add(pid)
             existing.add(key)
             added += 1
         return added
+
+    def persisted_config(self, cfg: dict | None = None) -> dict:
+        """Return config stripped of read-only ephemeral Gemini Desktop folders."""
+        src = cfg if cfg is not None else self._config
+        ephemeral = getattr(self, "_ephemeral_projects", set())
+        projects = {k: v for k, v in (src.get("projects") or {}).items() if k not in ephemeral}
+        default = src.get("default")
+        if default in ephemeral:
+            default = next(iter(projects), None)
+        return dict(src, projects=projects, default=default)
 
     @property
     def config(self):
@@ -162,7 +174,7 @@ class Projects:
                 "changes": changes[:80], "change_count": len(changes),
                 "worktrees": [{"path": str(p), "branch": b} for p, b in list(trees.items())[:64]],
                 "worktree_count": len(trees),
-                "instructions": [str(self.path(path, p)) for p in spec["instructions"]],
-                "tasks": {k: {"timeout_seconds": v["timeout"]} for k, v in spec["tasks"].items()},
+                "instructions": [str(self.path(path, p)) for p in spec.get("instructions", [])],
+                "tasks": {k: {"timeout_seconds": v["timeout"]} for k, v in spec.get("tasks", {}).items()},
                 "path_rule": "read_lines/apply_patch use this checkout for relative paths. "
                              "Pass the same explicit worktree to each project tool; selection is not shared."}

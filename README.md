@@ -3,6 +3,7 @@
 A **Tauri 2 + WebView2** Windows desktop companion for the local Gemini Bridge MCP backend and Cloudflare Tunnel — featuring an Apple HIG / iOS-inspired interface, system tray residency, global hotkey paste, local memory management, and granular project permissions.
 
 [![Release](https://img.shields.io/github/v/release/which0113/gemini-bridge-desktop?label=release)](https://github.com/which0113/gemini-bridge-desktop/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/which0113/gemini-bridge-desktop/ci.yml?label=CI)](https://github.com/which0113/gemini-bridge-desktop/actions/workflows/ci.yml)
 [![Build](https://img.shields.io/github/actions/workflow/status/which0113/gemini-bridge-desktop/release.yml?label=release%20workflow)](https://github.com/which0113/gemini-bridge-desktop/actions/workflows/release.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)](https://github.com/which0113/gemini-bridge-desktop/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](src/desktop/LICENSE)
@@ -25,11 +26,12 @@ A **Tauri 2 + WebView2** Windows desktop companion for the local Gemini Bridge M
 
 - **Lightweight Tauri 2 + WebView2 Shell**: Rust core with zero-framework frontend (~1.35 MiB NSIS installer).
 - **Five-Page Workspace**: Home (`首页`), Approvals (`审批`), Memory (`记忆`), Permissions (`权限`), and Settings (`设置`) with GPU-composited sliding indicator.
-- **44px Custom Titlebar**: Logo, theme-synced background, 1px bottom divider, DWM outer border, and instant non-blocking native dragging on any pointer displacement.
-- **System Tray Residency**: Close-to-tray with custom frameless iOS-style context menu (`172×203px`), anchored snug to the tray icon's top-right corner, supporting keyboard navigation and theme sync.
-- **Global Hotkey**: Configurable shortcut (default `Alt + Shift + G`, auto-fallback `Alt + Shift + F9`, override via `GB_HOTKEY`) to paste `@<connector> ` into Gemini.
-- **Memory & Permissions**: Local memory search/CRUD/checkpoints (auto-memory disabled by default), per-project allow/ask/deny policies, serial queues eliminating concurrent save conflicts, and smooth optimistic animations.
-- **Non-Blocking IPC & Hardened Security**: Async `spawn_blocking` IPC commands, strict CSP (`connect-src https://api.github.com`), validated external URLs/state directories, and protected backend middleware/updater.
+- **44px Custom Titlebar**: Logo, theme-synced background, 1px bottom divider, DWM outer border, and non-blocking native dragging after a 4px displacement threshold.
+- **System Tray Residency**: Close-to-tray with custom frameless iOS-style context menu (`216×214px`, 188px menu width), anchored snug to the tray icon's corner, supporting keyboard navigation and theme sync.
+- **Goal Mode & Service-Owned Watcher**: Optional Goal Mode with a `GeminiBridgeMCPService`-supervised Session-1 watcher (`gb_watcher.py` + `gemini_uia.py`) backed by a persistent PowerShell UIA worker for Neon model verification, rest-reminder dismissal, and Gemini Run Command handling even when the desktop UI is closed.
+- **Global Hotkey**: Configurable shortcut (disabled by default; default `Alt + Shift + G`, auto-fallback `Alt + Shift + F9`, override via `GB_HOTKEY`) to paste `@<connector> ` into Gemini.
+- **Memory & Permissions**: Local memory search/CRUD/checkpoints (auto-memory disabled by default), unified allow/ask/deny policies, serial queues eliminating concurrent save conflicts, and smooth optimistic animations.
+- **Non-Blocking IPC & Hardened Security**: Async `spawn_blocking` IPC commands, split least-privilege Tauri capabilities (`default.json` + `tray.json`), strict CSP (`connect-src https://api.github.com; object-src 'none'`), validated external URLs/state directories, and hardened backend/plugin/extension boundaries.
 - **Update Check & Single Instance**: Checks GitHub Releases (never silently installs), restores window geometry, and wakes existing instances via named Win32 events.
 
 ## Architecture
@@ -52,7 +54,8 @@ flowchart LR
 ```text
 gemini-bridge-desktop/
 ├── .github/
-│   ├── workflows/release.yml       Automated Windows build & GitHub Release workflow
+│   ├── workflows/ci.yml            PR/push CI (Python, JS, version parity, Rust check)
+│   ├── workflows/release.yml       Automated Windows build, SHA256SUMS & GitHub Release
 │   └── PULL_REQUEST_TEMPLATE.md    Standard PR verification checklist
 ├── config/
 │   └── GeminiBridgeMCPService.xml.template  Portable WinSW template (%BASE%)
@@ -60,15 +63,18 @@ gemini-bridge-desktop/
 │   ├── handover.md                 Maintainer handover & troubleshooting guide
 │   └── ui-spec.md                  UI & interaction specification
 ├── scripts/
-│   ├── build-installer.bat         Local MSVC/NSIS release build script
+│   ├── build-installer.bat         Local MSVC/NSIS build script (auto-detects VS/SDK)
+│   ├── gb.py / gb.cmd              Standalone one-way CLI dispatcher to Gemini Desktop
 │   ├── install-services.bat        Install Windows services (Admin)
 │   ├── setup-cloudflare.py         Configure Cloudflare DNS & tunnel ingress
 │   ├── start-app.bat               Start / minimize / stop / status / restart
 │   └── verify.bat                  Verify services, port 47645, and endpoints
 ├── src/
-│   ├── desktop/                    Tauri 2 + WebView2 desktop app (v0.5.6)
-│   └── backend/                    Gemini Bridge Plus backend & Chromium extension
+│   ├── desktop/                    Tauri 2 + WebView2 desktop app (v0.7.0)
+│   └── backend/                    Gemini Bridge backend, plugins & Chromium extension
+├── tests/                          Unit & security regression test suite
 ├── tools/                          Optional local binaries (gitignored)
+├── .gitattributes                  Consistent LF/CRLF normalization across OSes
 ├── CHANGELOG.md                    Keep a Changelog release history
 ├── CONTRIBUTING.md                 Contribution, commit & release guidelines
 ├── SECURITY.md                     Security architecture & reporting policy
@@ -94,7 +100,7 @@ gemini-bridge-desktop/
 4. Pair the custom connector (`https://<your-domain>/mcp`) in Gemini Desktop using `配对与修复.bat`.
 5. Verify backend health:
    ```bat
-   scripts\verify.bat
+   scripts\verify.bat https://<your-domain>
    ```
 
 ### 2. Desktop App
@@ -124,6 +130,9 @@ Desktop configuration is stored at `%LOCALAPPDATA%\GeminiBridgeDesktop\config.js
 | `hotkeyEnabled` | `false` | Enable global hotkey registration |
 | `hotkey` | `"Alt+Shift+G"` | Global hotkey combination |
 | `pasteDirectlyIntoGemini` | `true` | Auto-paste into Gemini; when `false`, copy only |
+| `goalModeEnabled` | `false` | Enable Goal Mode persistent execution & auto-continue |
+| `goalBackgroundUia` | `false` | Enable accessibility (UIA) background auto-continue & Neon verification |
+| `geminiRunCommandPolicy` | `"ask"` | Gemini Desktop Run Command handling (`"allow"` / `"ask"` / `"deny"`) |
 | `autoApproveAll` | `false` | Automatically approve incoming requests |
 | `contextLimitTokens` | `256000` | Context limit hint (`128000` / `256000` / `1000000`) |
 | `bridgeStateDir` | `""` | Custom backend state dir (defaults to `%LOCALAPPDATA%\GeminiBridge`) |

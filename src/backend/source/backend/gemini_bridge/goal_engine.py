@@ -6,7 +6,7 @@ import secrets
 import time
 from pathlib import Path
 
-from .settings import goal_mode_enabled, read_json, write_json
+from .settings import goal_mode_enabled, read_json, read_preferences, state_lock, write_json
 
 _TOOL_LIMIT_PATTERNS = (
     re.compile(r"工具调用.{0,8}(?:上限|用完|次数已满|达到限制)", re.I),
@@ -27,39 +27,65 @@ def is_tool_limit_pause(text: str) -> bool:
     return any(pat.search(sample) for pat in _TOOL_LIMIT_PATTERNS)
 
 
-def check_and_handle_tool_limit_pause(directory: str | Path, text: str = "") -> dict:
+def build_goal_continue_prompt(goal: dict | None, connector_name: str = "") -> str:
+    """Single source of truth for Goal continuation prompts."""
+    if not isinstance(goal, dict):
+        return ""
+    objective = str(goal.get("objective") or "").strip()
+    if not objective:
+        return ""
+    criteria = goal.get("criteria") if isinstance(goal.get("criteria"), list) else []
+    criteria_text = ("；验收标准：" + " / ".join(str(c) for c in criteria[:6])) if criteria else ""
+    body = (
+        f"继续完成目标：{objective}{criteria_text}。"
+        "只要无硬性阻塞，请持续执行并轮询运行中的命令，不要停下等待回复；全部验收通过后调用 goal_finish。"
+    )
+    clean_conn = str(connector_name or "").strip().lstrip("@")
+    return f"@{clean_conn} {body}" if clean_conn else body
+
+
+def check_and_handle_tool_limit_pause(directory: str | Path, text: str = "", *, client: str = "web") -> dict:
     """Backend check for tool-call-limit pause and Goal auto-continue decision."""
     detected = is_tool_limit_pause(text)
     enabled = goal_mode_enabled(directory)
     record = get_active_goal(directory)
+    prefs = read_preferences(directory)
+    connector = str(prefs.get("connectorName") or "Gemini Bridge").strip().lstrip("@") or "Gemini Bridge"
     if not detected:
-        return {"detected": False, "goalModeEnabled": enabled, "shouldContinue": False, "reason": "not_tool_limit", "goal": record}
+        return {
+            "detected": False, "goalModeEnabled": enabled, "shouldContinue": False,
+            "reason": "not_tool_limit", "goal": record, "connectorName": connector,
+        }
     if not enabled:
-        return {"detected": True, "goalModeEnabled": False, "shouldContinue": False, "reason": "goal_mode_disabled", "goal": record}
+        return {
+            "detected": True, "goalModeEnabled": False, "shouldContinue": False,
+            "reason": "goal_mode_disabled", "goal": record, "connectorName": connector,
+        }
     if record is None or record.get("status") != "active":
-        return {"detected": True, "goalModeEnabled": True, "shouldContinue": False, "reason": "no_active_goal", "goal": record}
+        return {
+            "detected": True, "goalModeEnabled": True, "shouldContinue": False,
+            "reason": "no_active_goal", "goal": record, "connectorName": connector,
+        }
+    # Do not increment turnCount prematurely here; record owner/lease so desktop watcher yields.
     updated = update_goal(
         directory,
         next_hint="检测到 Gemini 因工具调用上限暂停，准备自动续跑。",
-        bump_turn=True,
+        owner_client=client,
+        mark_nudged=True,
     )
     if updated is None or updated.get("status") != "active":
         return {
-            "detected": True,
-            "goalModeEnabled": True,
-            "shouldContinue": False,
-            "reason": "max_turns_reached",
-            "goal": updated,
+            "detected": True, "goalModeEnabled": True, "shouldContinue": False,
+            "reason": "no_active_goal", "goal": updated, "connectorName": connector,
         }
-    criteria = updated.get("criteria") or []
-    criteria_text = ("；验收标准：" + " / ".join(criteria[:6])) if criteria else ""
-    prompt = f"继续完成目标：{updated['objective']}{criteria_text}。只要无硬性阻塞，请持续执行并轮询运行中的命令，不要停下等待回复；全部验收通过后调用 goal_finish。"
+    prompt = build_goal_continue_prompt(updated, connector_name="")
     return {
         "detected": True,
         "goalModeEnabled": True,
         "shouldContinue": True,
         "reason": "tool_limit_auto_continue",
         "prompt": prompt,
+        "connectorName": connector,
         "goal": updated,
     }
 
@@ -128,7 +154,8 @@ def start_goal(
     }
     base = Path(directory)
     base.mkdir(parents=True, exist_ok=True)
-    write_json(_goal_path(base), record)
+    with state_lock(base / "goal"):
+        write_json(_goal_path(base), record)
     return record
 
 
@@ -139,49 +166,64 @@ def update_goal(
     next_hint: str | None = None,
     status: str | None = None,
     bump_turn: bool = False,
+    owner_client: str | None = None,
+    mark_nudged: bool = False,
 ) -> dict | None:
     """Update progress, status, or turn counter of the active Goal."""
-    record = get_active_goal(directory)
-    if record is None:
-        return None
-    if completed_step is not None:
-        step = str(completed_step).strip()
-        if step:
-            steps = list(record.get("completedSteps") or [])
-            steps.append(step[:300])
-            record["completedSteps"] = steps[-MAX_STEPS:]
-    if next_hint is not None:
-        record["nextHint"] = str(next_hint).strip()[:400]
-    if bump_turn and record.get("status") == "active":
-        record["turnCount"] = int(record.get("turnCount") or 0) + 1
-    if status is not None and status.strip():
-        norm = status.strip().lower()
-        if norm not in VALID_STATUSES:
-            raise ValueError(f"Unsupported goal status: {status!r}")
-        record["status"] = norm
-    record["updatedAt"] = int(time.time())
-    write_json(_goal_path(directory), record)
-    return record
+    base = Path(directory)
+    base.mkdir(parents=True, exist_ok=True)
+    with state_lock(base / "goal"):
+        record = get_active_goal(base)
+        if record is None:
+            return None
+        if completed_step is not None:
+            step = str(completed_step).strip()
+            if step:
+                steps = list(record.get("completedSteps") or [])
+                steps.append(step[:300])
+                record["completedSteps"] = steps[-MAX_STEPS:]
+        if next_hint is not None:
+            record["nextHint"] = str(next_hint).strip()[:400]
+        if bump_turn and record.get("status") == "active":
+            record["turnCount"] = int(record.get("turnCount") or 0) + 1
+        if owner_client is not None and str(owner_client).strip():
+            record["ownerClient"] = str(owner_client).strip().lower()[:32]
+        if mark_nudged:
+            record["lastNudgedAt"] = int(time.time())
+        if status is not None and status.strip():
+            norm = status.strip().lower()
+            if norm not in VALID_STATUSES:
+                raise ValueError(f"Unsupported goal status: {status!r}")
+            record["status"] = norm
+        record["updatedAt"] = int(time.time())
+        write_json(_goal_path(base), record)
+        return record
 
 
 def finish_goal(directory: str | Path, summary: str = "") -> dict | None:
     """Mark the current Goal as completed."""
-    record = get_active_goal(directory)
-    if record is None:
-        return None
-    record["status"] = "done"
-    record["summary"] = str(summary or "").strip()[:1000]
-    record["updatedAt"] = int(time.time())
-    write_json(_goal_path(directory), record)
-    return record
+    base = Path(directory)
+    base.mkdir(parents=True, exist_ok=True)
+    with state_lock(base / "goal"):
+        record = get_active_goal(base)
+        if record is None:
+            return None
+        record["status"] = "done"
+        record["summary"] = str(summary or "").strip()[:1000]
+        record["updatedAt"] = int(time.time())
+        write_json(_goal_path(base), record)
+        return record
 
 
 def clear_goal(directory: str | Path) -> dict:
     """Remove the persisted Goal file."""
-    path = _goal_path(directory)
-    existed = path.is_file()
-    path.unlink(missing_ok=True)
-    return {"cleared": existed}
+    base = Path(directory)
+    base.mkdir(parents=True, exist_ok=True)
+    with state_lock(base / "goal"):
+        path = _goal_path(base)
+        existed = path.is_file()
+        path.unlink(missing_ok=True)
+        return {"cleared": existed}
 
 
 def goal_anchor_snippet(directory: str | Path) -> dict | None:
@@ -209,7 +251,8 @@ def register_goals(ctx) -> None:
 
     def resolve(resolver, _cid, action, _arguments):
         project, _, checkout = resolver.projects.select(None, None)
-        return Scope(project, ("read",), [str(checkout)], f"{action} · goal")
+        perms = ("read",) if action == "goal_status" else ("write",)
+        return Scope(project, perms, [str(checkout)], f"{action} · goal")
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
     def goal_start(

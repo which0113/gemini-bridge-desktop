@@ -103,7 +103,7 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
         "MEMORY & COMPACT: On entering a project or after web context summarization/expired images, call `machine_memory_recall(project_scope=...)` "
         "first (and `machine_read_image` on returned `image_refs`). Save finalized rules/assets via `machine_memory_save`. "
         "On `/compact` or checkpoint requests, save via `machine_save_checkpoint`; on `CKPT-...` resume, load via `machine_load_checkpoint`. "
-        "GOAL MODE (`/goal`): When the user sets a long-running goal, call `goal_start(objective, acceptance_criteria, max_turns)`. "
+        "GOAL MODE (`/goal`): When the user sets a long-running goal, call `goal_start(objective, acceptance_criteria)`. "
         "Track progress with `goal_update(completed_step, next_hint)`, check `goal_status` if resuming after context reset, "
         "and call `goal_finish(summary)` once all acceptance criteria are verified (then output `GOAL_COMPLETE`).\n\n"
         "When a tool result includes `_workspace_anchor`, honor its `pinned_rules`, reference `recent_modified_files` to avoid losing context, "
@@ -184,23 +184,29 @@ class _McpTraceMiddleware:
             chunks = []
             buffered = 0
             truncated = False
+            more_remaining = False
+            non_request_msg = None
             while True:
                 msg = await receive()
                 if msg["type"] == "http.request":
                     chunk = msg.get("body", b"")
+                    more_remaining = bool(msg.get("more_body", False))
                     if buffered + len(chunk) > self.MAX_BODY_BYTES:
                         truncated = True
                         chunks.append(chunk)
                         break
                     chunks.append(chunk)
                     buffered += len(chunk)
-                    if not msg.get("more_body", False):
+                    if not more_remaining:
                         break
                 else:
+                    non_request_msg = msg
                     break
             body = b"".join(chunks)
             if truncated:
                 rpc_label = "oversized"
+            elif non_request_msg is not None and not body:
+                rpc_label = self._sanitize_label(non_request_msg.get("type") or "disconnect", 32)
             else:
                 try:
                     parsed = json.loads(body.decode("utf-8", "replace"))
@@ -220,12 +226,16 @@ class _McpTraceMiddleware:
                     rpc_label = "non-json"
 
             sent_body = False
+            sent_non_req = False
 
             async def replay_receive():
-                nonlocal sent_body
-                if not sent_body:
+                nonlocal sent_body, sent_non_req
+                if not sent_body and (body or non_request_msg is None):
                     sent_body = True
-                    return {"type": "http.request", "body": body, "more_body": truncated}
+                    return {"type": "http.request", "body": body, "more_body": more_remaining}
+                if non_request_msg is not None and not sent_non_req:
+                    sent_non_req = True
+                    return non_request_msg
                 return await receive()
 
             inner_receive = replay_receive
@@ -247,7 +257,7 @@ class _McpTraceMiddleware:
             safe_path = "/mcp/<secret>" if path.startswith("/mcp/") and len(path) > 10 else self._sanitize_label(path, 96)
             line = f"[MCP {ts}] {method} {safe_path} rpc={rpc_label} -> {status} ({ms}ms)"
             print(line, flush=True)
-            self._append_log(line)
+            await asyncio.to_thread(self._append_log, line)
 
 
 class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
@@ -410,7 +420,7 @@ def build_app(
             for operation in (auth.purge_expired, *extensions.cleanup):
                 try:
                     await asyncio.to_thread(operation)
-                except OSError:
+                except Exception:
                     logging.getLogger(__name__).exception("Periodic cleanup failed")
             await asyncio.sleep(300)
 
@@ -425,7 +435,7 @@ def build_app(
             try:
                 yield value
             finally:
-                watcher.stop()
+                await asyncio.to_thread(watcher.stop)
                 cleanup_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await cleanup_task

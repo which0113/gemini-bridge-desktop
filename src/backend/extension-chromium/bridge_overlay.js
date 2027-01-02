@@ -6095,38 +6095,10 @@ function normalizeBridgeOrigin(rawOrigin) {
   }
 }
 
-function isBridgeTransferCommandCard(card, bridgeOrigin) {
-  if (!card?.isGemBanner) return false;
-  const source = normalizeConsentSource(card.source);
-  if (!GEM_BANNER_CMD_SOURCES.has(source)) return false;
-  const expectedOrigin = normalizeBridgeOrigin(bridgeOrigin);
-  if (!expectedOrigin) return false;
-  const cmd = String(card.commandText || card.detailText || "").trim();
-  if (!cmd || !TRANSFER_CMD_TOOL_RE.test(cmd) || TRANSFER_CMD_DANGER_RE.test(cmd)) return false;
-
-  // 剥离 User-Agent 字符串与 sed 文本替换参数中的非请求 URL，避免误判合法中转命令
-  const stripped = cmd
-    .replace(/(?:^|\s)(?:-A|--user-agent)(?:\s+|=)(?:'[^']*'|"[^"]*")/gi, " ")
-    .replace(/\bsed\s+(?:-[a-zA-Z]+\s+)*(?:'[^']*'|"[^"]*")/g, " ");
-  const urls = stripped.match(/https?:\/\/[^\s"'`<>|;)]+/gi) || [];
-  if (urls.length === 0) return false;
-  for (const rawUrl of urls) {
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.origin !== expectedOrigin) return false;
-      if (!TRANSFER_TICKET_PATH_RE.test(parsed.pathname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function isBridgeConsentCard(card, allowedNames = [], options = {}) {
+export function isBridgeConsentCard(card, allowedNames = []) {
   if (!card) return false;
   const source = normalizeConsentSource(card.source);
   if (!source) return false;
-  if (isBridgeTransferCommandCard(card, options?.bridgeOrigin)) return true;
   const allowed = (Array.isArray(allowedNames) ? allowedNames : [allowedNames])
     .map(normalizeConsentSource)
     .filter(Boolean);
@@ -6921,9 +6893,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const overlayInstanceId = `gb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  // 在扩展隔离世界内直接替换旧实例，不经过页面可伪造的 document CustomEvent
   try {
-    if (typeof CustomEvent === "function" && typeof document.dispatchEvent === "function") {
-      document.dispatchEvent(new CustomEvent("gemini-bridge:overlay-replace", { detail: { instanceId: overlayInstanceId } }));
+    const prev = globalThis.__GB_OVERLAY_ACTIVE__;
+    if (prev && prev.id !== overlayInstanceId && typeof prev.destroy === "function") {
+      prev.destroy();
     }
   } catch {}
   for (const staleHost of [...document.querySelectorAll("[data-gemini-bridge-host]")]) {
@@ -7055,7 +7029,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   bottomRoot.addEventListener("mouseenter", onIslandMouseEnter);
   bottomRoot.addEventListener("mouseleave", onIslandMouseLeave);
 
-  const DEFAULT_REPO_URL = "https://github.com/SDAS123F/Gemini-Bridge";
+  const DEFAULT_REPO_SLUG = "which0113/gemini-bridge-desktop";
+  const DEFAULT_REPO_URL = `https://github.com/${DEFAULT_REPO_SLUG}`;
+  function safeExternalHttpsUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return u.protocol === "https:" ? u.href : "";
+    } catch {
+      return "";
+    }
+  }
 
   function localExtensionVersion() {
     const plus = String(state.dashboard?.capabilities?.plusVersion ?? "").trim();
@@ -7335,6 +7318,56 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const PENDING_MEM_INJECT_KEY = "gemini_bridge_pending_mem_inject_v1";
+  function readPendingMemInjectStore() {
+    const extApi = globalThis.browser ?? globalThis.chrome;
+    const area = extApi?.storage?.session || extApi?.storage?.local;
+    if (!area) {
+      try {
+        return Promise.resolve(globalThis.sessionStorage?.getItem(PENDING_MEM_INJECT_KEY) || null);
+      } catch {
+        return Promise.resolve(null);
+      }
+    }
+    if (globalThis.browser?.storage?.session?.get || (area === globalThis.browser?.storage?.local && area.get)) {
+      return area.get(PENDING_MEM_INJECT_KEY).then((r) => r?.[PENDING_MEM_INJECT_KEY] ?? null).catch(() => null);
+    }
+    return new Promise((resolve) => {
+      try {
+        area.get([PENDING_MEM_INJECT_KEY], (r) => resolve(r?.[PENDING_MEM_INJECT_KEY] ?? null));
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  function writePendingMemInjectStore(val) {
+    const extApi = globalThis.browser ?? globalThis.chrome;
+    const area = extApi?.storage?.session || extApi?.storage?.local;
+    if (!area) {
+      try {
+        if (val == null) globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+        else globalThis.sessionStorage?.setItem(PENDING_MEM_INJECT_KEY, JSON.stringify(val));
+      } catch {}
+      return Promise.resolve();
+    }
+    if (val == null) {
+      try {
+        if (globalThis.browser?.storage?.session?.remove || area === globalThis.browser?.storage?.local) {
+          return area.remove(PENDING_MEM_INJECT_KEY).catch(() => {});
+        }
+        return new Promise((resolve) => { area.remove(PENDING_MEM_INJECT_KEY, () => resolve()); });
+      } catch {
+        return Promise.resolve();
+      }
+    }
+    try {
+      if (globalThis.browser?.storage?.session?.set || area === globalThis.browser?.storage?.local) {
+        return area.set({ [PENDING_MEM_INJECT_KEY]: val }).catch(() => {});
+      }
+      return new Promise((resolve) => { area.set({ [PENDING_MEM_INJECT_KEY]: val }, () => resolve()); });
+    } catch {
+      return Promise.resolve();
+    }
+  }
   const MV_KIND_META = {
     pin: { label: "📌 置顶", kind: "pin" },
     pitfall: { label: "⚠ 避坑", kind: "pitfall" },
@@ -7394,24 +7427,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let pendingMemInjectBusy = false;
   async function tryConsumePendingMemoryInject() {
     if (pendingMemInjectBusy || destroyed) return false;
-    let raw = null;
-    try {
-      raw = globalThis.sessionStorage?.getItem(PENDING_MEM_INJECT_KEY);
-    } catch {}
-    if (!raw) return false;
     let parsed = null;
     try {
-      parsed = JSON.parse(raw);
+      const raw = await readPendingMemInjectStore();
+      if (!raw) return false;
+      parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     } catch {
-      try {
-        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-      } catch {}
+      await writePendingMemInjectStore(null);
       return false;
     }
     if (!parsed || !parsed.promptText || Date.now() - Number(parsed.at || 0) > 25_000) {
-      try {
-        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-      } catch {}
+      await writePendingMemInjectStore(null);
       return false;
     }
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -7422,9 +7448,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return false;
     }
     pendingMemInjectBusy = true;
-    try {
-      globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-    } catch {}
+    await writePendingMemInjectStore(null);
     try {
       await fillComposerWithBridgePrompt(parsed.promptText, parsed.toastMsg || "已自动注入选中记忆，按回车发送即可");
       return true;
@@ -7443,12 +7467,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         return;
       }
     }
-    try {
-      globalThis.sessionStorage?.setItem(
-        PENDING_MEM_INJECT_KEY,
-        JSON.stringify({ promptText, toastMsg, fromPath: curPath, at: Date.now() })
-      );
-    } catch {}
+    await writePendingMemInjectStore({ promptText, toastMsg, fromPath: curPath, at: Date.now() });
     closeDrawerWithSmoothIsland();
     showToast("正在打开新对话并自动注入记忆…", "info");
     // 优先触发页面内原生的「新对话」SPA 跳转（极快不整页刷新），找不到再跳转 /app
@@ -7613,8 +7632,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const res = await transport.checkRepoUpdate(Boolean(force));
       if (destroyed) return res;
       const slug = String(res?.repoSlug ?? "");
-      const relUrl = String(res?.releaseUrl ?? "");
-      if ((slug && slug !== "SDAS123F/Gemini-Bridge") || /sword-new-new/i.test(relUrl)) {
+      const relUrl = safeExternalHttpsUrl(res?.releaseUrl);
+      if (slug && slug !== DEFAULT_REPO_SLUG) {
         state.repoUpdate.checked = true;
         state.repoUpdate.hasUpdate = false;
         state.repoUpdate.info = null;
@@ -7628,13 +7647,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           res.hasUpdate ?? (curVer && latestVer && compareReleaseVersions(latestVer, curVer) > 0)
         );
         state.repoUpdate.hasUpdate = hasNew;
-        state.repoUpdate.info = res;
+        state.repoUpdate.info = { ...res, releaseUrl: relUrl };
         state.repoUpdate.error = "";
         if (force) {
           showToast(
             hasNew
-              ? `发现 SDAS123F 增强版（非原版）新版本 v${latestVer.replace(/^v/i, "")}`
-              : `当前已是 SDAS123F 增强版最新（v${curVer.replace(/^v/i, "")}）`,
+              ? `发现 Gemini Bridge Desktop 新版本 v${latestVer.replace(/^v/i, "")}`
+              : `当前已是最新版本（v${curVer.replace(/^v/i, "")}）`,
             hasNew ? "info" : "ok"
           );
         }
@@ -7678,7 +7697,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         hasUpdate: false,
       };
       showToast(
-        `已自动更新至 SDAS123F 增强版 v${String(res?.version || targetVer).replace(/^v/i, "")}！正在重载扩展…`,
+        `已自动更新至 Gemini Bridge Desktop v${String(res?.version || targetVer).replace(/^v/i, "")}！正在重载扩展…`,
         "ok"
       );
       renderTop();
@@ -7716,10 +7735,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       runRepoApplyUpdate();
     });
 
-    const notesLink = info.releaseUrl
+    const safeNotesUrl = safeExternalHttpsUrl(info.releaseUrl);
+    const notesLink = safeNotesUrl
       ? el("a", {
           class: "gb-version-link",
-          href: info.releaseUrl,
+          href: safeNotesUrl,
           target: "_blank",
           rel: "noopener noreferrer",
           text: "更新说明",
@@ -7729,11 +7749,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return el("div", { class: "gb-update-banner", "data-section": "repo-update-banner" }, [
       el("div", { class: "gb-update-info" }, [
         el("div", { class: "gb-update-title" }, [
-          el("span", { text: `发现 SDAS123F 增强版更新 · v${latestVer}` }),
+          el("span", { text: `发现 Gemini Bridge 更新 · v${latestVer}` }),
         ]),
         el("div", {
           class: "gb-update-sub",
-          text: `来自 SDAS123F/Gemini-Bridge（非 Sword-New-New 原版 · 当前 v${curVer || "0.1.6"}）· 自动保留本地配置与记忆库`,
+          text: `来自 ${DEFAULT_REPO_SLUG}（当前 v${curVer || "0.6.8"}）· 自动保留本地配置与记忆库`,
         }),
       ]),
       el("div", { class: "gb-update-actions" }, [notesLink, applyBtn].filter(Boolean)),
@@ -7748,7 +7768,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       href: DEFAULT_REPO_URL,
       target: "_blank",
       rel: "noopener noreferrer",
-      text: "GitHub (SDAS123F)",
+      text: "GitHub",
     });
 
     const actionNodes = [];
@@ -8265,6 +8285,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!state.approvalSound && !state.approvalPopup) return false;
     const dash = state.dashboard;
     if (!dash || dash?.service?.state !== "ready") return false;
+    // Goal 模式启用时由自动续跑接管，不重复弹手动继续提示
+    if (dash?.preferences?.goalModeEnabled === true) return false;
     try {
       const responses = queryModelResponseNodes();
       if (!responses || responses.length === 0) return false;
@@ -15083,16 +15105,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return { handled, fileName: file.name };
   }
 
+  // 在扩展隔离世界保存受信任的路径映射，禁止回读可能被页面篡改的轻 DOM 属性
+  const trustedPathTargets = new WeakMap();
+
   function createPathAttachButton(targetPath) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "gb-path-reveal-btn";
     btn.setAttribute("data-gb-path-attach", "1");
-    btn.setAttribute("data-gb-path", targetPath);
     btn.setAttribute("data-state", "idle");
     btn.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${targetPath}`);
     btn.setAttribute("aria-label", `附带进输入框 ${targetPath}`);
     btn.append(svgIcon("paperclip", 12));
+    trustedPathTargets.set(btn, targetPath);
 
     let resetTimer = null;
     btn.addEventListener("click", async (event) => {
@@ -15105,7 +15130,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!canAttachPath()) return;
       clearTimeout(resetTimer);
       btn.setAttribute("data-state", "busy");
-      const currentPath = btn.getAttribute("data-gb-path") || targetPath;
+      const currentPath = trustedPathTargets.get(btn) || targetPath;
       try {
         const fileData = await transport.readAttachment(currentPath, state.selectedProjectId || null);
         await attachLocalFileToComposer(fileData);
@@ -15135,11 +15160,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     btn.type = "button";
     btn.className = "gb-path-reveal-btn";
     btn.setAttribute("data-gb-path-reveal", "1");
-    btn.setAttribute("data-gb-path", targetPath);
     btn.setAttribute("data-state", "idle");
     btn.setAttribute("title", `在文件管理器中显示：${targetPath}`);
     btn.setAttribute("aria-label", `在文件管理器中显示 ${targetPath}`);
     btn.append(svgIcon("folder", 12));
+    trustedPathTargets.set(btn, targetPath);
 
     let resetTimer = null;
     btn.addEventListener("click", async (event) => {
@@ -15153,7 +15178,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!canRevealPath()) return;
       clearTimeout(resetTimer);
       btn.setAttribute("data-state", "busy");
-      const currentPath = btn.getAttribute("data-gb-path") || targetPath;
+      const currentPath = trustedPathTargets.get(btn) || targetPath;
       try {
         await transport.revealPath(currentPath, state.selectedProjectId || null);
         setRevealButtonVisual(btn, "ok");
@@ -15261,8 +15286,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       if (wantReveal) {
         if (existingReveal) {
-          if (existingReveal.getAttribute("data-gb-path") !== resolvedPath) {
-            existingReveal.setAttribute("data-gb-path", resolvedPath);
+          if (trustedPathTargets.get(existingReveal) !== resolvedPath) {
+            trustedPathTargets.set(existingReveal, resolvedPath);
             existingReveal.setAttribute("title", `在文件管理器中显示：${resolvedPath}`);
             existingReveal.setAttribute("aria-label", `在文件管理器中显示 ${resolvedPath}`);
           }
@@ -15277,8 +15302,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       if (wantAttach) {
         if (existingAttach) {
-          if (existingAttach.getAttribute("data-gb-path") !== resolvedPath) {
-            existingAttach.setAttribute("data-gb-path", resolvedPath);
+          if (trustedPathTargets.get(existingAttach) !== resolvedPath) {
+            trustedPathTargets.set(existingAttach, resolvedPath);
             existingAttach.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${resolvedPath}`);
             existingAttach.setAttribute("aria-label", `附带进输入框 ${resolvedPath}`);
           }
@@ -15959,7 +15984,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (destroyed) return;
     destroyed = true;
     for (const id of overlayTimers) clearTimeout(id);
-    document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
+    if (globalThis.__GB_OVERLAY_ACTIVE__?.id === overlayInstanceId) {
+      delete globalThis.__GB_OVERLAY_ACTIVE__;
+    }
     unsubSkipStorage?.();
     unsubApprovalSoundStorage?.();
     unsubApprovalSoundVolumeStorage?.();
@@ -16020,11 +16047,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     bottomHost.remove();
   }
 
-  const onOverlayReplace = (ev) => {
-    if (ev?.detail?.instanceId === overlayInstanceId) return;
-    destroyOverlay();
-  };
-  document.addEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
+  globalThis.__GB_OVERLAY_ACTIVE__ = { id: overlayInstanceId, destroy: destroyOverlay };
 
   // 若刚通过「🚀 新对话注入」跳到新页面，挂载后自动消费待注入记忆
   setTimeout(() => {

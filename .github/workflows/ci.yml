@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src/desktop/src-tauri
+
+      - name: Python syntax check
+        shell: pwsh
+        run: |
+          $files = @(
+            Get-ChildItem -Path src/backend/source/backend/gemini_bridge -Filter *.py -Recurse
+            Get-ChildItem -Path src/backend/source/plugins -Filter *.py -Recurse
+            Get-ChildItem -Path scripts -Filter *.py
+            Get-ChildItem -Path tests -Filter *.py -ErrorAction SilentlyContinue
+          ) | ForEach-Object { $_.FullName }
+          python -m py_compile @files
+
+      - name: Python unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+      - name: JavaScript syntax check
+        shell: pwsh
+        run: |
+          node --check src/desktop/web/app.js
+          node --check src/desktop/web/tray-menu.js
+          Get-ChildItem -Path src/backend/extension-chromium -Filter *.js | ForEach-Object {
+            node --check $_.FullName
+          }
+
+      - name: Version parity & extension sync check
+        shell: pwsh
+        run: |
+          python - << 'PY'
+          import hashlib, json, pathlib, re, sys
+
+          root = pathlib.Path(".")
+          pkg = json.loads((root / "src/desktop/package.json").read_text(encoding="utf-8"))["version"]
+          lock = json.loads((root / "src/desktop/package-lock.json").read_text(encoding="utf-8"))["version"]
+          tauri = json.loads((root / "src/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+          cargo = re.search(r'^version\s*=\s*"([^"]+)"', (root / "src/desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
+          appjs = re.search(r"version:\s*'([^']+)'", (root / "src/desktop/web/app.js").read_text(encoding="utf-8")).group(1)
+          ext_m = json.loads((root / "src/backend/extension-chromium/manifest.json").read_text(encoding="utf-8"))["version"]
+          src_c = json.loads((root / "src/backend/source/extension/manifest.chromium.json").read_text(encoding="utf-8"))["version"]
+          src_f = json.loads((root / "src/backend/source/extension/manifest.firefox.json").read_text(encoding="utf-8"))["version"]
+          py_v = re.search(r'^__version__\s*=\s*"([^"]+)"', (root / "src/backend/source/backend/gemini_bridge/__init__.py").read_text(encoding="utf-8"), re.M).group(1)
+          versions = {
+              "package.json": pkg, "package-lock.json": lock, "tauri.conf.json": tauri,
+              "Cargo.toml": cargo, "app.js": appjs, "extension-chromium/manifest.json": ext_m,
+              "source/extension/manifest.chromium.json": src_c, "source/extension/manifest.firefox.json": src_f,
+              "gemini_bridge/__init__.py": py_v,
+          }
+          if len(set(versions.values())) != 1:
+              print("Version mismatch:", versions, file=sys.stderr)
+              sys.exit(1)
+          print("Version parity OK:", pkg)
+
+          ext_dir = root / "src/backend/extension-chromium"
+          src_dir = root / "src/backend/source/extension/src"
+          for name in ("api.js","background.js","bridge_overlay.js","client.js","consent_detector.js","content_boot.js","cookie_sync.html","cookie_sync.js","goal_auto_continue.js","index.html","panel.js","renderers.js","style.css"):
+              h1 = hashlib.sha256((ext_dir / name).read_bytes()).hexdigest()
+              h2 = hashlib.sha256((src_dir / name).read_bytes()).hexdigest()
+              if h1 != h2:
+                  print(f"Extension drift detected in {name}", file=sys.stderr)
+                  sys.exit(1)
+          print("Extension tree sync OK")
+          PY
+
+      - name: Rust check
+        run: cargo check --manifest-path src/desktop/src-tauri/Cargo.toml

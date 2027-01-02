@@ -140,8 +140,14 @@ class LoopbackProxy:
         try:
             if response.status_code in (301, 302, 303, 307, 308) and "location" in response.headers:
                 self.origin.require(urljoin(url, response.headers["location"]))
-            if int(response.headers.get("content-length", 0)) > MAX_RESPONSE:
-                raise ValueError("Resource exceeds the local preview limit.")
+            raw_cl = response.headers.get("content-length")
+            if raw_cl is not None:
+                try:
+                    cl_val = int(raw_cl)
+                except ValueError as exc:
+                    raise httpx.RemoteProtocolError(f"Invalid Content-Length header: {raw_cl!r}") from exc
+                if cl_val > MAX_RESPONSE:
+                    raise ValueError("Resource exceeds the local preview limit.")
             if response.status_code < 200:
                 raise ValueError("Unsupported local HTTP response.")
             writer.write(conn.send(h11.Response(status_code=response.status_code, headers=[

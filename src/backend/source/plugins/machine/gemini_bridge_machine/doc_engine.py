@@ -34,6 +34,21 @@ def _extract_pdf(path: Path, max_pages: int) -> tuple[str, dict]:
     return text, meta
 
 
+_MAX_ZIP_XML_BYTES = 32 * 1024 * 1024
+
+
+def _read_zip_xml_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int = _MAX_ZIP_XML_BYTES) -> bytes:
+    """Read an XML entry from a zip archive with a strict uncompressed size cap (anti-Zip-Bomb)."""
+    info = zf.getinfo(name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Archive entry {name!r} exceeds maximum uncompressed XML size ({max_bytes} bytes).")
+    with zf.open(info, "r") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Archive entry {name!r} exceeded maximum uncompressed XML size ({max_bytes} bytes).")
+    return data
+
+
 def _extract_docx(path: Path) -> tuple[str, dict]:
     w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     blocks: list[str] = []
@@ -43,7 +58,7 @@ def _extract_docx(path: Path) -> tuple[str, dict]:
     with zipfile.ZipFile(path, "r") as zf:
         if "word/document.xml" not in zf.namelist():
             raise ValueError("Invalid .docx archive: missing word/document.xml")
-        root = ET.fromstring(zf.read("word/document.xml"))
+        root = ET.fromstring(_read_zip_xml_bounded(zf, "word/document.xml"))
 
     body = root.find(f"{w_ns}body")
     if body is None:
@@ -106,7 +121,7 @@ def _extract_xlsx(path: Path, max_sheets: int = 12, max_rows_per_sheet: int = 30
         names = set(zf.namelist())
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            sst = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            sst = ET.fromstring(_read_zip_xml_bounded(zf, "xl/sharedStrings.xml"))
             for si in sst.findall(f"{s_ns}si"):
                 shared.append("".join(t.text or "" for t in si.iter(f"{s_ns}t")))
 
@@ -114,7 +129,7 @@ def _extract_xlsx(path: Path, max_sheets: int = 12, max_rows_per_sheet: int = 30
         sheet_entries: list[tuple[str, str]] = []
         rel_map: dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rels = ET.fromstring(_read_zip_xml_bounded(zf, "xl/_rels/workbook.xml.rels"))
             for rel in rels:
                 rid = rel.attrib.get("Id", "")
                 tgt = rel.attrib.get("Target", "").lstrip("/")
@@ -122,7 +137,7 @@ def _extract_xlsx(path: Path, max_sheets: int = 12, max_rows_per_sheet: int = 30
                     rel_map[rid] = tgt if tgt.startswith("xl/") else f"xl/{tgt}"
 
         if "xl/workbook.xml" in names:
-            wb = ET.fromstring(zf.read("xl/workbook.xml"))
+            wb = ET.fromstring(_read_zip_xml_bounded(zf, "xl/workbook.xml"))
             for sh in wb.iter(f"{s_ns}sheet"):
                 title = sh.attrib.get("name", "Sheet")
                 rid = sh.attrib.get(f"{r_ns}id", "")
@@ -139,7 +154,7 @@ def _extract_xlsx(path: Path, max_sheets: int = 12, max_rows_per_sheet: int = 30
         parsed_sheets = 0
         for title, target in sheet_entries[:max_sheets]:
             parsed_sheets += 1
-            root = ET.fromstring(zf.read(target))
+            root = ET.fromstring(_read_zip_xml_bounded(zf, target))
             rows_lines: list[str] = []
             row_count = 0
             for row in root.iter(f"{s_ns}row"):
@@ -199,7 +214,7 @@ def _extract_pptx(path: Path, max_slides: int = 80) -> tuple[str, dict]:
 
         out_parts: list[str] = []
         for idx, nm in slides[:max_slides]:
-            root = ET.fromstring(zf.read(nm))
+            root = ET.fromstring(_read_zip_xml_bounded(zf, nm))
             paras: list[str] = []
             for p in root.iter(f"{a_ns}p"):
                 txt = "".join(t.text or "" for t in p.iter(f"{a_ns}t")).strip()

@@ -1,4 +1,4 @@
-"""SDAS123F-Plus exclusive update checker and safe self-updater (strictly pinned to SDAS123F/Gemini-Bridge)."""
+"""Update checker and safe self-updater pinned to which0113/gemini-bridge-desktop."""
 from __future__ import annotations
 
 import hashlib
@@ -23,9 +23,6 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{PLUS_REPO_SLUG}/releases/la
 RELEASES_PAGE_URL = f"https://github.com/{PLUS_REPO_SLUG}/releases"
 ALLOWED_DOWNLOAD_PREFIXES = (
     f"https://github.com/{PLUS_REPO_SLUG}/releases/download/",
-    f"https://github.com/{PLUS_REPO_SLUG}/archive/",
-    f"https://api.github.com/repos/{PLUS_REPO_SLUG}/zipball/",
-    f"https://codeload.github.com/{PLUS_REPO_SLUG}/",
 )
 
 
@@ -33,7 +30,7 @@ def _validate_download(url):
     path = unquote(urlsplit(url).path)
     if (not url.startswith(ALLOWED_DOWNLOAD_PREFIXES) or "\\" in path or "%" in path
             or any(part in {".", ".."} for part in path.split("/"))):
-        raise ValueError("更新地址不在 SDAS123F/Gemini-Bridge 白名单内。")
+        raise ValueError(f"更新地址不在 {PLUS_REPO_SLUG} 官方发布白名单内。")
 
 
 class _PinnedRedirect(urllib.request.HTTPRedirectHandler):
@@ -379,18 +376,25 @@ def apply_plus_update(
         zip_file = tmp_dir / "release.zip"
         (downloader or _download_bytes)(clean_url, zip_file)
         cached = _metadata(directory / "update-cache.json")
-        if downloader is None and cached.get("downloadUrl") != clean_url and "/releases/download/" in clean_url:
+        if downloader is None and cached.get("downloadUrl") != clean_url:
             refreshed = check_plus_update(directory, force=True)
             if isinstance(refreshed, dict) and refreshed.get("ok"):
                 cached = refreshed
         expected_digest = str(cached.get("assetDigest") or "").strip().lower()
-        if cached.get("downloadUrl") == clean_url and expected_digest.startswith("sha256:"):
+        if downloader is None:
+            if cached.get("downloadUrl") != clean_url:
+                raise ValueError("更新地址与官方最新发布元数据不一致，已中止安装。")
+            if not expected_digest.startswith("sha256:"):
+                raise ValueError("更新包缺少官方 SHA-256 摘要，已中止安装。")
             actual_hex = hashlib.sha256(zip_file.read_bytes()).hexdigest().lower()
             expected_hex = expected_digest.split(":", 1)[1].strip()
             if not expected_hex or actual_hex != expected_hex:
                 raise ValueError("更新包 SHA-256 校验不匹配，已中止更新。")
-        elif downloader is None and "/releases/download/" in clean_url and not expected_digest:
-            raise ValueError("更新包缺少官方 SHA-256 摘要，已中止安装。")
+        elif cached.get("downloadUrl") == clean_url and expected_digest.startswith("sha256:"):
+            actual_hex = hashlib.sha256(zip_file.read_bytes()).hexdigest().lower()
+            expected_hex = expected_digest.split(":", 1)[1].strip()
+            if not expected_hex or actual_hex != expected_hex:
+                raise ValueError("更新包 SHA-256 校验不匹配，已中止更新。")
         unpack_dir = tmp_dir / "unpacked"
         unpack_dir.mkdir()
         _safe_extract_zip(zip_file, unpack_dir)

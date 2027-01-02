@@ -155,28 +155,33 @@ class WorkspaceAdmin:
         return resolve_target(request["path"], request.get("projectId"), self.projects, account_access=account_access)
 
     def _persist_projects(self, current, entries, default, *, on_tx=None, remove_base_check=None):
-        updated = dict(current, projects=entries, default=default)
+        ephemeral = set(getattr(self.projects, "_ephemeral_projects", set()))
+        persisted_current = self.projects.persisted_config(current) if hasattr(self.projects, "persisted_config") else current
+        persisted_entries = {k: v for k, v in entries.items() if k not in ephemeral}
+        persisted_default = next(iter(persisted_entries), None) if default in ephemeral else default
+        updated_disk = dict(persisted_current, projects=persisted_entries, default=persisted_default)
+        updated_mem = dict(current, projects=entries, default=default)
         disk = json.loads(self.registry.read_text(encoding="utf-8"))
         if remove_base_check and self.overlay is not None and remove_base_check in disk["projects"]:
             raise WorkspaceError("project_conflict", "基础配置中的工作区请通过命令行移除。")
         target = self.registry
-        output = updated
+        output = updated_disk
         if self.overlay is not None:
             target = self.overlay
             extra = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
-            output = dict(extra, projects={k: v for k, v in entries.items() if k not in disk["projects"]},
-                          default=default)
+            output = dict(extra, projects={k: v for k, v in persisted_entries.items() if k not in disk["projects"]},
+                          default=persisted_default)
             disk = dict(disk, projects=disk["projects"] | extra.get("projects", {}),
                         default=extra.get("default") or disk["default"])
-        if disk != current and disk != updated:
+        if disk != persisted_current and disk != updated_disk:
             raise WorkspaceError("project_conflict", "磁盘上的项目配置已另行修改，请先重载本机助手。")
-        if disk != updated:
+        if disk != updated_disk:
             self.write_json(target, output)
         with self.store.tx() as db:
             self._update_catalog(db, projects=entries, default=default)
             if on_tx:
                 on_tx(db)
-        self.projects.config = updated
+        self.projects.config = updated_mem
 
     def add(self, path, name="", make_default=False):
         if type(make_default) is not bool:

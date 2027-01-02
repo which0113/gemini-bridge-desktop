@@ -14,25 +14,43 @@ HIGH_RISK = {
     "python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php", "lua",
 }
 
-_GIT_HIGH_RISK_SUBCOMMANDS = {"push", "config", "alias", "clean", "reset"}
+_GIT_SAFE_SUBCOMMANDS = frozenset({"status", "log", "diff", "show", "rev-parse", "describe"})
 _GIT_HIGH_RISK_FLAGS = (
-    "-c", "-C", "--exec-path", "--config-env",
+    "-c", "-C", "--exec-path", "--config-env", "--exec",
     "--upload-pack", "--receive-pack", "--git-dir", "--work-tree",
+    "--ext-diff", "--textconv",
 )
+_WINDOWS_EXEC_EXTS = (".exe", ".cmd", ".bat", ".com", ".ps1", ".vbs", ".js", ".wsf", ".msi")
+
+
+def _strip_win_exec_ext(token: str) -> str:
+    low = token.lower()
+    for ext in _WINDOWS_EXEC_EXTS:
+        if low.endswith(ext):
+            return low[: -len(ext)]
+    return low
 
 
 def _is_high_risk_git(words):
     rest = words[1:]
-    if any(w in _GIT_HIGH_RISK_SUBCOMMANDS for w in rest):
+    if not rest:
         return True
-    return any(w == flag or w.startswith(flag + "=") for w in rest for flag in _GIT_HIGH_RISK_FLAGS)
+    for w in rest:
+        if w.startswith(("-c", "-C")):
+            return True
+        if any(w == flag or w.startswith(flag + "=") for flag in _GIT_HIGH_RISK_FLAGS):
+            return True
+    subcmd = next((w for w in rest if not w.startswith("-")), "")
+    return subcmd not in _GIT_SAFE_SUBCOMMANDS
 
 
 WINDOWS_HIGH_RISK = set("""
 pwsh powershell powershell_ise cmd del erase rd rmdir rm ri format diskpart reg regedit
 schtasks icacls cacls takeown iex invoke-expression invoke-command remove-item clear-content
 remove-itemproperty start-process saps start rundll32 regsvr32 wscript cscript mshta
-stop-computer restart-computer stop-process kill sp sc sc.exe bcdedit
+stop-computer restart-computer stop-process kill sp sc bcdedit
+iwr invoke-webrequest irm invoke-restmethod set-content add-content out-file
+invoke-item ii start-job set-item wsl net netsh taskkill robocopy xcopy attrib cipher subst mklink
 certutil bitsadmin msiexec forfiles pcalua msdt wmic ssh scp sftp
 npm npx yarn pnpm pip pip3 uv cargo dotnet go make cmake msbuild gradle mvn
 python python3 py node deno bun perl ruby php lua
@@ -53,7 +71,7 @@ def windows_prefix(command):
         return None
     if not words or not PREFIX.fullmatch(words[0]) or not command.lstrip().startswith(words[0]):
         return None
-    name = words[0].lower().removesuffix(".exe")
+    name = _strip_win_exec_ext(words[0])
     if name in WINDOWS_HIGH_RISK | HIGH_RISK or (name == "git" and _is_high_risk_git(words)):
         return None
     return words[0]

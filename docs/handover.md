@@ -1,9 +1,9 @@
 # Gemini Bridge Desktop 交接文档
 
-- 交接日期：2026-12-22
-- 当前版本：v0.5.6
+- 更新日期：2027-01-02
+- 当前版本：v0.7.0
 - 仓库：<https://github.com/which0113/gemini-bridge-desktop>
-- 最新 Release：<https://github.com/which0113/gemini-bridge-desktop/releases/tag/v0.5.6>
+- 最新 Release：<https://github.com/which0113/gemini-bridge-desktop/releases/tag/v0.7.0>
 
 本文档面向后续维护者，说明当前交付状态、架构入口、构建发布流程、验证方式与注意事项。界面规范见 `docs/ui-spec.md`，桌面端开发细节见 `src/desktop/README.md`，部署与配置见根目录 `README.md`。
 
@@ -16,7 +16,8 @@ Gemini Bridge Desktop 是 Gemini Bridge 本机 MCP 后端的 Windows 桌面伴�
 - 系统托盘常驻：左键切换窗口显隐；右键在托盘图标位置弹出和应用风格一致的自定义菜单（显示主页面 / 记忆管理 / 设置 / 退出）。
 - 全局热键（默认 `Alt + Shift + G`，被占用时回退 `Alt + Shift + F9`，`GB_HOTKEY` 可覆盖）。
 - 本机记忆管理（搜索、记忆 / 快照 / 项目包、注入、新建 / 编辑 / 删除、压缩存档、自动防失忆开关）。
-- 项目权限策略（允许 / 询问 / 禁止、完全自动审批联动关闭、当前项目切换 / 添加）。
+- 统一项目权限策略（允许 / 询问 / 禁止、Gemini 运行命令、完全自动审批联动关闭与恢复默认）。
+- Goal 模式与无障碍后台续跑：由 `GeminiBridgeMCPService` 托管的 Session-1 守护进程（`gb_watcher.py` + `gemini_uia.py`）独立执行，桌面端关闭后仍继续运行。
 - 软件更新检查（GitHub Releases API，发现新版本仅文字变色并打开下载页，不静默安装）。
 - 单实例唤醒、窗口几何记忆、关闭到托盘、桌面通知。
 - Apple HIG / iOS 风格视觉：10 / 14 / 20 / 28px 连续曲率圆角、语义色板、浅色 / 深色 / 系统主题。
@@ -27,10 +28,10 @@ Gemini Bridge Desktop 是 Gemini Bridge 本机 MCP 后端的 Windows 桌面伴�
 
 | 交付物 | 路径 / 地址 |
 |---|---|
-| NSIS 安装包（当前用户安装） | `src/desktop/src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.6_x64-setup.exe` |
+| NSIS 安装包（当前用户安装） | `src/desktop/src-tauri/target/release/bundle/nsis/Gemini Bridge_<version>_x64-setup.exe` |
 | 免安装可执行文件 | `src/desktop/src-tauri/target/release/gemini-bridge-desktop.exe` |
-| GitHub Actions 自动发布 | `.github/workflows/release.yml`（推送 `v*` 标签或手动触发） |
-| 源码仓库 | <https://github.com/which0113/gemini-bridge-desktop>（`main`，tag `v0.5.6`） |
+| GitHub Actions 自动 CI & 发布 | `.github/workflows/ci.yml` / `.github/workflows/release.yml`（推送 `v*` 标签自动发布并附 `SHA256SUMS.txt`） |
+| 源码仓库 | <https://github.com/which0113/gemini-bridge-desktop>（`main`） |
 
 安装前若旧版本仍在托盘中运行，建议先从托盘菜单「退出」，再运行安装包，避免旧进程占用可执行文件。
 
@@ -61,7 +62,7 @@ Gemini 桌面端
 | `web/app.js` | 状态管理、五页渲染、Tauri 调用、轮询、事件、快捷键、标题栏交互 |
 | `src-tauri/src/lib.rs` | 配置读写、Native Host 桥、Win32 窗口 / 剪贴板 / 粘贴、单实例、托盘、热键、拖动命令 |
 | `src-tauri/tauri.conf.json` | 主窗口（无边框 + 阴影）与托盘菜单窗口、NSIS 打包配置 |
-| `src-tauri/capabilities/default.json` | 窗口最小权限集（`main` 与 `tray-menu`） |
+| `src-tauri/capabilities/default.json` & `tray.json` | 最小权限集拆分为 `main`（5 项窗口权限）与 `tray-menu`（仅 `core:default`） |
 | `src-tauri/icons/` | 应用图标（32 / 128 / 128@2x / 256 / ico） |
 | `scripts/build-installer.bat` | 配置 MSVC / SDK 环境后构建发布版与 NSIS 安装包 |
 | `scripts/start-app.bat` | 启动 / 最小化启动 / 停止 / 状态 / 重启 |
@@ -71,7 +72,7 @@ Gemini 桌面端
 - `start_window_drag`：在窗口线程调用 `ReleaseCapture()` 与带光标坐标 `lParam` 的 `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`，原生实时拖动；不依赖 tao `startDragging` 的内部状态标记。
 - 单实例：`Local\GeminiBridgeDesktopTauriMutex` 互斥锁 + `Local\GeminiBridgeDesktopWakeEvent` 命名事件；第二个实例只发信号并退出，由已有实例主线程通过 Tauri API 恢复窗口，仅在真正最小化时 `unminimize()`，保留最大化状态。
 - `tray_menu_action`：隐藏托盘菜单并执行显示主页面 / 记忆管理 / 设置 / 退出。
-- 托盘菜单窗口：`tray-menu` label，尺寸 216×203（透明内边距 14px，内部菜单 188px），以托盘图标矩形为锚点定位，失焦或 Esc 自动隐藏。
+- 托盘菜单窗口：`tray-menu` label，尺寸 216×214（透明内边距 14px，内部菜单 188px），以托盘图标矩形为锚点定位，失焦或 Esc 自动隐藏。
 
 ## 4. 最近版本变更摘要
 
@@ -112,74 +113,60 @@ Gemini 桌面端
 
 ## 5. 构建与发布流程
 
-构建环境（本机）：
+构建环境：
 
-- Rust 工具链、Node.js 22+、MSVC Build Tools、Windows SDK。
-- `scripts/build-installer.bat` 顶部预置：MSVC `C:\BuildTools\VC\Tools\MSVC\14.44.35207`，SDK `E:\Windows Kits\10\10.0.26100.0`；换机器时按实际路径调整。
-- 批处理文件统一使用 CRLF；`build-installer.bat` 注释为纯 ASCII，避免 cmd 编码问题。
+- Rust 工具链、Node.js 22+、MSVC Build Tools、Windows SDK、Python 3.11+。
+- `scripts/build-installer.bat` 通过 `vswhere.exe` 与常见安装目录自动探测 MSVC 与 Windows SDK（也支持通过环境变量 `GB_VCROOT` / `GB_SDKROOT` / `GB_SDKVER` 覆盖）。
+- 批处理与 PowerShell 脚本通过根目录 `.gitattributes` 统一使用 CRLF；注释保持纯 ASCII 以兼容 `cmd.exe`。
 
 构建命令：
 
 ```bat
-cd /d D:\GithubProject\gemini-bridge-desktop
 scripts\build-installer.bat
 ```
 
-发布前版本同步位置：
+发布前版本同步位置（CI 与 Release 工作流自动校验一致性）：
 
-- `src/desktop/package.json`
-- `src/desktop/src-tauri/Cargo.toml`（Cargo.lock 随构建更新）
+- `src/desktop/package.json` 与 `src/desktop/package-lock.json`
+- `src/desktop/src-tauri/Cargo.toml`（`Cargo.lock` 随 `cargo check` 更新）
 - `src/desktop/src-tauri/tauri.conf.json`
-- `src/desktop/web/app.js` 中 `system.version`
-- `README.md`、`src/desktop/README.md`、`docs/ui-spec.md`、`docs/handover.md`
+- `src/desktop/web/app.js` 中 `state.system.version`
+- `src/backend/extension-chromium/manifest.json` 与 `src/backend/source/extension/manifest.{chromium,firefox}.json`
+- `src/backend/source/backend/gemini_bridge/__init__.py`（`__version__` / `__plus_version__`）
+- `CHANGELOG.md`、`README.md`、`src/desktop/README.md`、`docs/ui-spec.md`、`docs/handover.md`
 
 发布步骤（推荐自动化）：
 
-1. 同步更新版本号（`package.json`、`Cargo.toml`、`tauri.conf.json`、`app.js`）与文档。
-2. 提交并推送到 `main`。
-3. 单独推送 `v*` 标签（如 `git tag -a v0.5.6 -m "..." && git push origin v0.5.6`）或前往 GitHub Actions 手动运行 **Release Desktop** 工作流。
-4. 工作流会在 `windows-latest` 上自动构建 NSIS 安装包与 `gemini-bridge-desktop.exe`，上传为 Artifact 并在 tag 触发时自动创建 GitHub Release。
-
-> 如未看到工作流触发，请检查 GitHub 仓库 `Settings -> Actions -> General` 是否已启用 Actions 并授予 Workflow **Read and write permissions**。
+1. 同步更新上述所有版本号与文档。
+2. 本地运行 `python -m unittest discover -s tests -v`、`node --check` 与 `cargo check`。
+3. 提交并推送到 `main`。
+4. 单独推送 `v*` 标签（如 `git tag -a v0.7.0 -m "..." && git push origin v0.7.0`）或前往 GitHub Actions 手动运行 **Release Desktop** 工作流。
+5. 工作流会在 `windows-latest` 上校验版本一致性和测试、构建 NSIS 安装包与 `gemini-bridge-desktop.exe`、生成 `SHA256SUMS.txt`，并在 tag 触发时自动发布 GitHub Release。
 
 本地备用构建：`scripts\build-installer.bat`。
 
 ## 6. 测试与验证
 
-自动化测试脚本位于工作区 `C:\Users\which\WorkBuddy\2026-12-09-23-08-13`（未纳入仓库，Playwright + mock Tauri API，使用 Edge 通道）：
+仓库内自动化验证：
 
-- `tauri_ui_test_040.py`：主流程回归，40/40
-- `ui_031_extra.py`：错误态 / 加载态 / 对话框等，23/23
-- `ui_040_extra.py`：视觉与响应式等，27/27
-- `ui_042_extra.py`：主题、热键、切页等，30/30
-- `ui_043_extra.py`：设置卡片、自动审批联动等，20/20
-- `ui_050_extra.py`：v0.5.0 标题栏 / 设置 / 记忆弹窗等，21/21
-- `ui_051_extra.py`：v0.5.1 细节与交互，17/17
-- `ui_052_extra.py`：v0.5.2 六项修复、圆角、弹窗滚动条、托盘菜单，21/21
-- `ui_053_extra.py`：v0.5.3 单次渲染、页面过渡、tab 切换耗时，9/9
+```powershell
+# Python 单元测试（覆盖 Win32 结构体、SQLite 守护、命令策略、SSRF/注入/Zip Bomb 防护等）
+python -m unittest discover -s tests -v
 
-运行示例（本机 Python 3.14 环境已安装 Playwright）：
+# JavaScript 语法检查
+node --check src/desktop/web/app.js
+node --check src/desktop/web/tray-menu.js
 
-```bat
-cd /d C:\Users\which\WorkBuddy\2026-12-09-23-08-13
-E:\Py314\python.exe ui_053_extra.py
-```
-
-Rust 侧检查：
-
-```bat
-cd /d D:\GithubProject\gemini-bridge-desktop\src\desktop\src-tauri
-cargo check
+# Rust 侧检查
+cargo check --manifest-path src/desktop/src-tauri/Cargo.toml
 ```
 
 （Git Bash 下需先将 MSVC `link.exe` 目录置于 PATH 前面，或直接通过 `scripts\build-installer.bat` 构建。）
 
-已验证结果：v0.5.3 界面自动化全量通过，安装包与绿色版构建成功并发布到 GitHub Release。真实窗口的视觉效果与系统级托盘 / 拖动行为已由使用者在 Windows 桌面确认；自动化测试主要覆盖前端交互与状态，Windows 原生拖动 / 托盘定位逻辑以代码审查与编译通过为准。
-
 其他验证：
 
-- `scripts\verify.bat`：检查两个 Windows 服务 `RUNNING`、端口 47645 `LISTENING`、`/mcp` 返回 405、OAuth 元数据返回 200。
-- 后端偏好中 `autoMemoryAnchor` 默认关闭（`settings.py` 默认 `False`），本机已部署的 `%LOCALAPPDATA%\GeminiBridge\source\Gemini-Bridge-Antigravity\backend\gemini_bridge\settings.py` 与 `preferences.json` 已同步 `autoMemoryAnchor=false`。
+- `scripts\verify.bat https://<your-domain>`（或设置 `GB_PUBLIC_ORIGIN`）：检查两个 Windows 服务 `RUNNING`、端口 47645 `LISTENING`、`/mcp` 与 OAuth 元数据响应。
+- 后端偏好中 `autoMemoryAnchor` 默认关闭（`settings.py` 默认 `False`），修改后端源码后需同步到 `%LOCALAPPDATA%\GeminiBridge\source\Gemini-Bridge-Antigravity\` 并以管理员身份执行 `Restart-Service GeminiBridgeMCPService -Force`。
 
 ## 7. 已知注意事项与排查
 
@@ -187,7 +174,7 @@ cargo check
 - **二次打开程序**：重复启动只唤醒已有实例；如果窗口隐藏 / 最小化 / 最大化，应保留相应状态并切到前台。若发现异常，检查 `show_main`（仅在 `IsIconic` 为真时 `unminimize`）。
 - **托盘菜单**：透明窗口依赖系统窗口透明合成；菜单窗口透明区域不响应任务栏点击，位置限制在图标所在显示器工作区内。右键菜单宽度 188px，与主窗口控件宽度 212px 刻意区分。
 - **WebView2 初始化**：如遇窗口长时间不显示或 WebView2 初始化挂起，先结束残留进程并确认系统 WebView2 Runtime 正常；此前开发会话出现过环境性挂起，重启系统后可恢复。
-- **全局热键**：被占用时自动回退 `Alt + Shift + F9`，可在设置页重新录制；录制失败保留原热键并 toast 提示。
+- **全局热键**：被占用时自动回退 `Alt + Shift + F9`，可在设置页重新录制；录制失败保留原热键并在页面顶部显示内联提示。
 - **自动防失忆**：默认关闭，开启失败会回滚状态。
 - **软件更新**：采用「检查更新 + 打开 GitHub Release 下载页」模式，不自动下载安装。
 - **配置兼容**：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json` 字段见 README「配置文件」表；窗口几何非法时会被忽略并回退默认居中。

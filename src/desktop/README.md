@@ -25,7 +25,7 @@ desktop/
 ├── README.md                   本文件
 ├── web/
 │   ├── index.html              页面骨架（自定义标题栏、侧栏、主面板、对话框、提示条）
-│   ├── tray-menu.html          自定义托盘菜单窗口（透明无边框、窗口宽 172px）
+│   ├── tray-menu.html          自定义托盘菜单窗口（透明无边框、窗口 216×214px）
 │   ├── tray-menu.js            托盘菜单主题跟随、键盘导航与 tray_menu_action 调用
 │   ├── styles.css              Apple HIG 语义色板（浅/深/自动）、布局、控件、动效与无障碍样式
 │   └── app.js                  状态管理、Tauri 调用、五页渲染、轮询、事件与快捷键
@@ -34,7 +34,9 @@ desktop/
     ├── Cargo.lock
     ├── build.rs
     ├── tauri.conf.json         窗口（无边框+阴影）、bundle（NSIS）、图标
-    ├── capabilities/default.json  最小窗口权限集合
+    ├── capabilities/
+    │   ├── default.json        主窗口最小权限集合（5 项窗口权限）
+    │   └── tray.json           托盘菜单窗口最小权限集合（仅 core:default）
     ├── icons/                  应用图标（32/128/128@2x/256/ico）
     └── src/
         ├── main.rs
@@ -53,12 +55,12 @@ npm run build              发布版 + NSIS 安装包
 npm run build:debug        仅构建 debug 可执行文件
 ```
 
-根目录脚本 `scripts\build-installer.bat` 会按顶部变量（`VCROOT`、`SDKROOT`、`SDKVER`）配置好 MSVC/SDK 环境后再执行构建，换机器时需按本机路径调整。
+根目录脚本 `scripts\build-installer.bat` 会通过 `vswhere.exe` 与常见目录自动探测 MSVC / Windows SDK 环境后再执行构建（也支持 `GB_VCROOT` / `GB_SDKROOT` / `GB_SDKVER` 覆盖）。
 
 产物：
 
 - 可执行文件：`src-tauri/target/release/gemini-bridge-desktop.exe`
-- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.5.6_x64-setup.exe`
+- 安装包：`src-tauri/target/release/bundle/nsis/Gemini Bridge_0.7.0_x64-setup.exe`
 
 运行与调试（仓库根目录）：
 
@@ -71,15 +73,15 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 ## 运行时行为
 
 - **窗口**：默认 880×600，最小 760×540；`decorations: false` + 自绘 44px 标题栏，`shadow: true` 保留系统阴影，并通过 DWM `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND` 保留 Windows 11 圆角。
-- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；底部带 1px 分隔描边；右侧最小化 / 最大化（还原）/ 关闭；空白区域按下有位移即触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在窗口线程执行 `ReleaseCapture()` + 非阻塞 `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION, 光标坐标 lParam)`。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
+- **标题栏**：左侧显示 26px 蓝色 G Logo 与「Gemini Bridge」；底部带 1px 分隔描边；右侧最小化 / 最大化（还原）/ 关闭；空白区域按下并移动超过 4px 触发拖动，双击调用 `toggleMaximize()` 最大化。拖动通过 Rust 命令 `start_window_drag` 在窗口线程执行 `ReleaseCapture()` + 非阻塞 `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION, 光标坐标 lParam)`。关闭调用窗口 `close()`，由 Rust 侧拦截并隐藏到托盘。
 - **侧栏**：五个页面；不显示 Logo 与品牌名称；连接状态固定在侧栏底部（图标栏模式下仅显示状态圆点）。
 - **配置**：`%LOCALAPPDATA%\GeminiBridgeDesktop\config.json`（字段与默认值见根目录 README）。
 - **启动参数**：`--minimized` 隐藏主窗口、仅驻留托盘；正常启动显示主窗口。
 - **单实例**：命名互斥锁 `Local\GeminiBridgeDesktopTauriMutex` + 命名唤醒事件 `Local\GeminiBridgeDesktopWakeEvent`；第二个实例只发信号，由第一个实例在主线程通过 Tauri API 恢复/显示窗口（仅在真正最小化时 unminimize，保留最大化状态，避免窗口状态不同步导致按钮失效）。
-- **系统托盘**：左键切换窗口显隐；右键在托盘图标右上角紧贴弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、172×203px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。首次关闭到托盘及新审批到达时发送系统通知。
-- **全局热键**：默认 `Alt+Shift+G`；设置页可录制修改并按配置注册，注册失败时保留原热键；默认热键被占用时自动回退 `Alt+Shift+F9`；`GB_HOTKEY` 环境变量可锁定热键。
-- **关闭与几何**：关闭窗口时保存窗口几何（`WxH+X+Y`，物理像素）并隐藏到托盘；下次启动恢复并钳制到最小尺寸；托盘「退出」或设置页「退出应用」才真正退出并清理辅助进程。
-- **粘贴到 Gemini 与 Goal 自动续跑**：常规粘贴写入剪贴板并唤起 Gemini 输入框（`Shift+Esc` / `Ctrl+Shift+O` / `Ctrl+V`），设置项「自动打开 Gemini」关闭时仅写入剪贴板；Goal 自动续跑开启无障碍模式时优先通过 UIA 精准定位 Gemini 提示输入框（`ql-editor` / `为 Gemini 输入提示`，排除 `在页面中查找` 等非聊天框）后台写入并触发发送，回退方式 A 时通过 `AttachThreadInput` + `BringWindowToTop` 激活窗口并校验 `GetForegroundWindow() == hwnd` 后才发送按键（失败不消耗重试次数），同一停顿点每 3 分钟重试一次、最多 5 次。
+- **系统托盘**：左键切换窗口显隐（最小化时恢复显示而非隐藏）；右键在托盘图标位置弹出自定义托盘菜单窗口（`tray-menu.html`，透明无边框、216×214px、复用 `styles.css` 语义色与 20px 连续圆角；项目为「显示主页面 / 记忆管理 / 设置 / 退出」，失焦隐藏，支持方向键与 Esc）。关闭到托盘后保持后台轮询，确保新审批通知、审批提示音与任务完成音正常工作。
+- **全局热键**：默认关闭（`hotkeyEnabled: false`），快捷键 `Alt+Shift+G`；设置页可录制修改并按配置注册，注册失败时保留原热键；默认热键被占用时自动回退 `Alt+Shift+F9`；`GB_HOTKEY` 环境变量可锁定热键。
+- **关闭与几何**：关闭窗口时保存非最大化状态的窗口几何（`WxH±X±Y`，物理像素，支持副屏负坐标）并隐藏到托盘；下次启动按当前可用显示器工作区恢复并钳制到最小尺寸；托盘「退出」或设置页「退出应用」才真正退出并清理辅助进程。
+- **粘贴到 Gemini 与 Goal 自动续跑**：常规粘贴写入剪贴板并唤起 Gemini 输入框（始终校验 `GetForegroundWindow() == hwnd` 后再发送 `Shift+Esc` / `Ctrl+Shift+O` / `Ctrl+V`），设置项「自动打开 Gemini」关闭时仅写入剪贴板；Goal 自动续跑、安全休息弹窗关闭与「Gemini 运行命令」处理均由 `GeminiBridgeMCPService` 托管的 Session-1 守护进程（`gb_watcher.py` + `gemini_uia.py` 常驻 UIA Worker）独立执行，桌面端仅同步偏好至 `preferences.json` 并在首页展示状态。
 - **主题**：`auto` / `light` / `dark`；原生窗口主题与界面语义色板同步。
 - **软件更新**：启动后（若开启自动检查）与手动点击时请求 `https://api.github.com/repos/which0113/gemini-bridge-desktop/releases/latest`，发现新版本时打开下载页。
 
@@ -96,7 +98,7 @@ scripts\start-app.bat [start | start-minimized | stop | status | restart]
 - **权限**：标题仅显示「项目权限」；完全自动审批开启时，修改任意项目权限会自动关闭它并持久化；点击当前已选值不会误触发。
 - **记忆列表**：操作顺序为 注入 / 新对话 / 编辑 / 删除（间距 `10px`），删除按钮标红；「压缩存档」按钮发送 `/compact` 指令。
 - **按钮排版**：按钮采用 1.5 行高与 `height: auto` + `min-height`，放大字体/缩放时高度自动撑开，避免中文文字底部被裁切。
-- **托盘菜单**：右键托盘图标时由 Rust 以图标矩形为锚点（而非光标）计算弹出位置，靠近托盘弹出 216×203 透明窗口（内部菜单 188px 宽），四角 20px 圆角；点击项调用 `tray_menu_action` 隐藏菜单并执行显示主页面 / 记忆管理 / 设置 / 退出。
+- **托盘菜单**：右键托盘图标时由 Rust 以图标矩形为锚点（而非光标）计算弹出位置，靠近托盘弹出 216×214 透明窗口（内部菜单 188px 宽），四角 20px 圆角；点击项调用 `tray_menu_action` 隐藏菜单并执行显示主页面 / 记忆管理 / 设置 / 退出。
 - **页面切换**：切换 tab 使用 0.12s 轻量透明度过渡（无位移）；进入设置页仅在系统状态变化时刷新，进入记忆页不重复渲染列表；`initSegs` 批量测量所有分段滑块再一次写入，减少布局抖动与卡顿。
 - **无全局 Toast 与默认右键菜单**：桌面端全软件不弹出顶部 Toast 提示（错误状态改由就近内联错误条或控件反馈呈现），并全局禁用 WebView2 默认右键菜单。
 

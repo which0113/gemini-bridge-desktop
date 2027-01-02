@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
@@ -81,7 +83,28 @@ class MachineSearchPlugin:
 
     def register_tools(self, ctx) -> None:
         mcp = ctx.mcp
-        blocked_roots = (ctx.state.resolve(),)
+        home = Path.home().resolve(strict=False)
+        extra_blocked = [
+            ctx.state.resolve(),
+            home / ".ssh",
+            home / ".aws",
+            home / ".gnupg",
+            home / ".kube",
+            home / ".codex" / "auth.json",
+            home / ".git-credentials",
+            home / ".npmrc",
+        ]
+        if os.name == "nt":
+            local_app = os.environ.get("LOCALAPPDATA", "").strip()
+            if local_app:
+                la = Path(local_app).resolve(strict=False)
+                extra_blocked.extend([
+                    la / "GeminiBridgeDesktop",
+                    la / "Google" / "Chrome" / "User Data",
+                    la / "Microsoft" / "Edge" / "User Data",
+                    la / "BraveSoftware" / "Brave-Browser" / "User Data",
+                ])
+        blocked_roots = tuple(extra_blocked)
         read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
         def project_roots() -> list[str]:
@@ -439,6 +462,7 @@ class MachineSearchPlugin:
                 decisions=decisions,
                 next_steps=next_steps,
                 workspace_hint=workspace_hint,
+                directory=ctx.state,
             )
 
         @mcp.tool(annotations=read_only)
@@ -448,7 +472,7 @@ class MachineSearchPlugin:
             project: str | None = None,
         ) -> dict:
             """List saved local context checkpoints newest-first (查看本机已保存的上下文压缩检查点列表)."""
-            return await asyncio.to_thread(list_checkpoints, query=query, limit=limit)
+            return await asyncio.to_thread(list_checkpoints, query=query, limit=limit, directory=ctx.state)
 
         @mcp.tool(annotations=read_only)
         async def machine_load_checkpoint(
@@ -456,7 +480,7 @@ class MachineSearchPlugin:
             project: str | None = None,
         ) -> dict:
             """Load the latest or a specific saved context checkpoint to resume work seamlessly in a fresh chat (读取最新或指定编号的本地无损检查点，在全新对话中秒速接续之前的进度)."""
-            return await asyncio.to_thread(load_checkpoint, checkpoint_id=checkpoint_id)
+            return await asyncio.to_thread(load_checkpoint, checkpoint_id=checkpoint_id, directory=ctx.state)
 
         @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
         async def machine_memory_save(
@@ -479,6 +503,7 @@ class MachineSearchPlugin:
                 refs=refs,
                 tags=tags,
                 memory_id=memory_id,
+                directory=ctx.state,
             )
 
         @mcp.tool(annotations=read_only)
@@ -498,6 +523,7 @@ class MachineSearchPlugin:
                 kind=kind,
                 limit=limit,
                 include_pins=include_pins,
+                directory=ctx.state,
             )
 
         @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
@@ -517,6 +543,7 @@ class MachineSearchPlugin:
                 project_scope=project_scope,
                 kind=kind,
                 limit=limit,
+                directory=ctx.state,
             )
 
         @mcp.tool(annotations=read_only)

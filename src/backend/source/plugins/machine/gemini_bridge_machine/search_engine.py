@@ -147,11 +147,15 @@ def is_blocked_path(target: Path, blocked_roots: tuple[Path, ...]) -> bool:
 
 
 def normalize_input_path(raw: str) -> Path:
-    """规范化用户或模型传入的绝对路径或波浪号路径。"""
+    """规范化用户或模型传入的绝对路径或波浪号路径（禁止 UNC/设备路径防止 SMB 凭据泄漏）。"""
     text = (raw or "").strip()
-    if not text:
-        raise ValueError("Path cannot be empty.")
+    if not text or "\x00" in text or "\r" in text or "\n" in text:
+        raise ValueError("Path cannot be empty or contain control characters.")
+    if os.name == "nt" and (text.startswith("\\\\") or text.startswith("//")):
+        raise PermissionError("UNC and Win32 device paths are not permitted.")
     expanded = os.path.expanduser(text)
+    if os.name == "nt" and (expanded.startswith("\\\\") or expanded.startswith("//")):
+        raise PermissionError("UNC and Win32 device paths are not permitted.")
     p = Path(expanded)
     if not p.is_absolute():
         raise ValueError(f"Expected an absolute path, got: {raw!r}")
@@ -194,8 +198,12 @@ def _decode_item_url(url: str) -> str | None:
     return None
 
 
+_WSEARCH_EXT_RE = re.compile(r"^\.?[A-Za-z0-9]{1,16}$")
+
+
 def _wsearch_escape(value: str) -> str:
-    return value.replace("'", "''").replace("%", "[%]").replace("_", "[_]")
+    cleaned = re.sub(r"[\r\n\x00\u2018\u2019\u201a\u201b]", "", str(value))
+    return cleaned.replace("'", "''").replace("%", "[%]").replace("_", "[_]")
 
 
 def query_windows_search(
@@ -211,7 +219,7 @@ def query_windows_search(
     if os.name != "nt":
         return []
     # 从通配符或正则中提取可交给 SQL LIKE 的核心片段
-    core = re.sub(r"[*?^$()\[\]{}|+\\]", " ", query).strip()
+    core = re.sub(r"[*?^$()\[\]{}|+\\\r\n\x00\u2018\u2019\u201a\u201b]", " ", query).strip()
     tokens = [t for t in core.split() if len(t) >= 1]
     if not tokens:
         return []
@@ -219,15 +227,19 @@ def query_windows_search(
     if roots:
         scope_clauses = []
         for r in roots[:8]:
-            r_url = "file:" + str(r).replace("\\", "/")
+            r_clean = re.sub(r"[\r\n\x00\u2018\u2019\u201a\u201b]", "", str(r)).replace("\\", "/")
+            r_url = "file:" + r_clean
             scope_clauses.append(f"SCOPE='{r_url.replace(chr(39), chr(39)*2)}'")
         if scope_clauses:
             where_parts.append("(" + " OR ".join(scope_clauses) + ")")
     if extensions:
         ext_clauses = []
         for ext in extensions[:10]:
-            norm = ext if ext.startswith(".") else "." + ext
-            ext_clauses.append(f"System.FileExtension='{norm.replace(chr(39), chr(39)*2)}'")
+            raw_ext = str(ext or "").strip()
+            if not _WSEARCH_EXT_RE.fullmatch(raw_ext):
+                continue
+            norm = raw_ext if raw_ext.startswith(".") else "." + raw_ext
+            ext_clauses.append(f"System.FileExtension='{norm}'")
         if ext_clauses:
             where_parts.append("(" + " OR ".join(ext_clauses) + ")")
 
@@ -237,12 +249,13 @@ def query_windows_search(
         f"FROM SystemIndex WHERE {' AND '.join(where_parts)} "
         "ORDER BY System.DateModified DESC"
     )
+    # Pass SQL via environment variable (never interpolate untrusted data into PS code).
     ps_script = (
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         "$ErrorActionPreference = 'Stop'; "
         "$conn = New-Object -ComObject ADODB.Connection; "
         "$conn.Open(\"Provider=Search.CollatorDSO;Extended Properties='Application=Windows';\"); "
-        f"$rs = $conn.Execute(@'\n{sql}\n'@); "
+        "$rs = $conn.Execute([string]$env:GB_WSEARCH_SQL); "
         "$out = @(); "
         "while (-not $rs.EOF) { "
         "  $u = $rs.Fields.Item('System.ItemUrl').Value; "
@@ -254,9 +267,12 @@ def query_windows_search(
         "$rs.Close(); $conn.Close(); "
         "$out | ConvertTo-Json -Compress"
     )
+    ps_env = os.environ.copy()
+    ps_env["GB_WSEARCH_SQL"] = sql
     try:
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            env=ps_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -476,6 +492,10 @@ def search_machine_files(
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             assert proc.stdout is not None
+            import threading as _th
+            _killer = _th.Timer(max(0.2, deadline - time.monotonic()), proc.kill)
+            _killer.daemon = True
+            _killer.start()
             try:
                 scanned = 0
                 for raw_line in proc.stdout:
@@ -517,6 +537,7 @@ def search_machine_files(
                         proc.kill()
                         break
             finally:
+                _killer.cancel()
                 proc.stdout.close()
                 proc.wait(timeout=1.0)
         except (OSError, subprocess.SubprocessError):
@@ -657,6 +678,10 @@ def _grep_one_rg(
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert proc.stdout is not None
+        import threading as _th
+        _killer = _th.Timer(max(0.2, deadline - time.monotonic()), proc.kill)
+        _killer.daemon = True
+        _killer.start()
         try:
             for line in proc.stdout:
                 if time.monotonic() >= deadline:
@@ -691,6 +716,7 @@ def _grep_one_rg(
                     proc.kill()
                     break
         finally:
+            _killer.cancel()
             proc.stdout.close()
             proc.wait(timeout=1.0)
     except (OSError, subprocess.SubprocessError):

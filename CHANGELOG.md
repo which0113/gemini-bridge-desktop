@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### Security
+- **Eliminated PowerShell injection vectors**: Passed dynamic Windows Search SQL (`search_engine.py`) and OCR paths (`image_engine.py`) via environment variables (`$env:GB_*`), restricted extensions and Codex model/resume IDs with strict allowlists, and rejected Unicode smart quotes/newlines in `_ps_quote` (`codex_engine.py`).
+- **Hardened self-updater**: Repointed backend and extension updater from third-party `SDAS123F/Gemini-Bridge` to `which0113/gemini-bridge-desktop`, removed unhashed `/archive/`/`/zipball/` prefixes, mandated verified SHA-256 digests from release metadata, and validated `https:` release URLs.
+- **Hardened command, filesystem & browser guardrails**: Normalized full Windows `PATHEXT` extensions and switched Git checks to a read-only allowlist in `command_policy.py`; blocked UNC paths and control chars in `search_engine.py`; expanded protected credential/browser/Startup/Bridge-source subtrees in `machine` & `machine_ops` plugins; prevented symlink following during copies; capped Office XML decompression at 32 MiB (`doc_engine.py`); blocked loopback/link-local/RFC1918/metadata SSRF and enforced per-connection `_owner_cid` isolation in `agent_browser.py`; tightened permission scopes for `goal_*`, `window_screenshot`, and status/stop tools; removed inherited API keys from `windows_jobs.py` and allowlisted `git_tools.py` env.
+- **Hardened Chromium extension & Cookie sync**: Revoked optional `cookies` + `<all_urls>` permissions immediately after one-shot sync or clear and always require explicit confirmation (`cookie_sync.js` / `background.js`); expanded excluded Google domains and fixed Windows NTFS ACL ordering (`native_host.py`); moved trusted reveal/attach file paths to an isolated-world `WeakMap`, replaced `document` overlay-replace events with an isolated-world registry, moved pending memory injection out of `sessionStorage` to `storage.session`, and removed `isBridgeTransferCommandCard` auto-approval bypass (`bridge_overlay.js`).
+- **Hardened Tauri desktop & CI/CD**: Bounded Win32 clipboard reading by `GlobalSize()` with retry (`lib.rs`); enforced `GetForegroundWindow() == hwnd` verification before `SendInput` even on non-`auto_send` pastes; split least-privilege capabilities into `default.json` and `tray.json`; added `object-src 'none'` to CSP and removed duplicate HTML `<meta>` CSP tags; restricted `open_external` to `https://` and absolute local directories; added `.github/workflows/ci.yml` and split `.github/workflows/release.yml` into least-privilege build/publish jobs with version-parity gates and `SHA256SUMS.txt`.
+
+### Changed
+- **Unified Win32/UIA automation & persistent UIA worker (`gemini_uia.py`)**: Extracted shared Win32/UIA logic used by `gb_watcher.py` and `scripts/gb.py`, backed by a persistent hidden PowerShell UIA worker (eliminating ~1,440 PowerShell spawns/hour) with 32 KB-free stdin JSON payloads, per-node exception handling, `始终允许` / `Always allow` preference, and excluded feedback buttons; removed ~350 lines of dead Rust UIA/helper commands from `lib.rs`.
+- **Synchronized extension trees & repository hygiene**: Synced `src/backend/extension-chromium/` with `src/backend/source/extension/` (adding `goal_auto_continue.js` and aligning manifest versions); added `.gitattributes`, unit test suite (`tests/test_audit_fixes.py`), dynamic MSVC/SDK discovery in `scripts/build-installer.bat`, and parameterized origin in `scripts/verify.bat`; scrubbed personal machine paths from docs and synced `package-lock.json`.
+
+### Fixed
+- **Fixed x64 Win32 `_INPUT` struct size (`40B`) & 64-bit ctypes bindings**: Added `_MOUSEINPUT` union member in `gemini_uia.py` so `SendInput` foreground fallback no longer fails with `ERROR_INVALID_PARAMETER (87)`, and explicitly bound all 64-bit Win32 APIs (`GlobalLock`, `GlobalSize`, `OpenProcess`, etc.).
+- **Fixed `gb_watcher.py` active call detection & `session_watcher.py` lifecycle**: Fixed wrong SQLite table name (`active_calls` → `active_tool_calls`), added explicit SDDL DACL (`AU` `SYNCHRONIZE`) on cross-session stop event plus `--parent-pid` liveness check, serialized lifecycle lock, handle cleanup, and `CREATE_SUSPENDED` Job assignment.
+- **Fixed backend runtime bugs**: Fixed `sqlite3.IntegrityError` in multi-command `machine_exec_batch`/`machine_pipeline` (`INSERT OR IGNORE` + composite job stoppers); fixed `Projects.sync_gemini_folders` missing `"instructions"` and ephemeral folder persistence conflict; fixed `codex_run` `Projects.select()` tuple unpacking; removed hardcoded memory env vars in `install_host.py`; fixed `_McpTraceMiddleware` 1–4 MiB POST hang; switched read-only SQLite paths to `readonly_tx()` and ensured clean shutdown/cancellation; wired `ctx.state` through `memory_engine` and `checkpoint_engine`.
+- **Fixed desktop Rust & WebView2 frontend bugs**: Distinguished transport vs. protocol errors in `call_bridge()` (no longer kills/restarts 3× on logical errors); fixed atomic `persist_config` race, `window_geometry` clobbering, and multi-monitor negative coordinate formatting/restoration; fixed `saveConnectorName` queue & watcher sync (`preferences.json`); replaced swallowed `toast()` calls with dismissible page-level `.inline-error` banners and config rollback; removed `.main` `corner-shape: squircle` regression and `.scroll` paint containment; kept tray background polling alive for notifications/sounds; added `syncWatcherPrefs` retry; fixed `autoApprovedCount` double-counting, policy save optimistic races, IME `Enter` handling, 4px titlebar drag threshold, picker scroll dismiss, modal focus trap, and ARIA roles.
+- **Fixed extension Goal auto-continue & SW state**: Gated `goal_auto_continue.js` rest-dialog dismissal on `goalModeEnabled`, added route arming (no historical chat false triggers), Neon model verification, Send-button polling, and coordination with `gb_watcher.py`; persisted notification targets in `chrome.storage.session` (`background.js`); preserved per-project `tasks` on cross-project policy sync (`panel.js`).
+
 ## [0.6.8] - 2026-12-28
 
 ### Fixed
@@ -199,6 +219,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial Tauri 2 + WebView2 desktop companion replacing earlier prototype interfaces.
 
+[Unreleased]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.8...v0.7.0
+[0.6.8]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.7...v0.6.8
+[0.6.7]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.6...v0.6.7
+[0.6.6]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.5...v0.6.6
+[0.6.5]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.4...v0.6.5
+[0.6.4]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.3...v0.6.4
+[0.6.3]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.9...v0.6.0
+[0.5.9]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.8...v0.5.9
+[0.5.8]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/which0113/gemini-bridge-desktop/compare/v0.5.3...v0.5.4

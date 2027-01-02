@@ -131,9 +131,9 @@ class MachineOpsPlugin:
         def resolve(resolver, cid, action, args):
             if action in ("machine_exec_status", "machine_exec_stop", "codex_status", "codex_stop"):
                 job = jobs.lookup(args["job_id"], cid)
-                return Scope(job.project, (), [], f"{action} {job.id}")
+                return Scope(job.project, ("plugin:machine_ops",), [], f"{action} {job.id}")
 
-            project, project_root, _ = resolver.projects.select(args.get("project"))
+            project, _, project_root = resolver.projects.select(args.get("project"))
 
             if action == "machine_write":
                 target = assert_mutable_path(args["path"], blocked_roots, allow_nonexistent=True)
@@ -588,7 +588,7 @@ class MachineOpsPlugin:
                 if workdir and str(workdir).strip():
                     target_cwd = resolve_cwd(workdir)
                 else:
-                    _, proj_root, _ = ctx.projects.select(project)
+                    _, _, proj_root = ctx.projects.select(project)
                     target_cwd = proj_root or Path.home()
 
                 cmd, meta = await asyncio.to_thread(

@@ -38,16 +38,25 @@ def _critical_protected_exact() -> set[Path]:
 
 
 def _critical_protected_subtrees() -> tuple[Path, ...]:
-    """禁止任何写入、修改、移动或删除的系统内核与敏感凭据子树。"""
+    """禁止任何写入、修改、移动或删除的系统内核、Bridge 自身源码、开机启动项与敏感凭据子树。"""
     home = Path.home().resolve(strict=False)
-    sensitive = (
+    bridge_source = Path(__file__).resolve().parents[4]
+    sensitive = [
         home / ".ssh",
         home / ".gnupg",
         home / ".aws",
         home / ".kube",
-    )
+        home / ".codex" / "auth.json",
+        bridge_source,
+    ]
     if os.name == "nt":
         sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/") + "\\"
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            sensitive.append(Path(appdata).resolve(strict=False) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup")
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            sensitive.append(Path(local_app).resolve(strict=False) / "GeminiBridgeDesktop")
         return (
             Path(sys_drive, "Windows").resolve(strict=False),
             Path(sys_drive, "Program Files").resolve(strict=False),
@@ -76,7 +85,7 @@ def assert_mutable_path(raw: str, blocked_roots: tuple[Path, ...], *, allow_none
             continue
     if not allow_nonexistent and not target.exists() and not target.is_symlink():
         raise FileNotFoundError(f"Path does not exist: {target}")
-    return target
+    return resolved
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -448,15 +457,27 @@ def move_machine_items(
         try:
             src = assert_mutable_path(src_raw, blocked_roots, allow_nonexistent=False)
             dst = assert_mutable_path(dst_raw, blocked_roots, allow_nonexistent=True)
+            backup: Path | None = None
             if dst.exists():
                 if not overwrite:
                     raise FileExistsError(f"Destination already exists: {dst}")
-                if dst.is_dir():
-                    shutil.rmtree(dst, onerror=_force_remove_readonly)
-                else:
-                    dst.unlink()
+                backup = dst.with_name(f".{dst.name}.gb_bak_{os.getpid()}")
+                os.replace(dst, backup) if not dst.is_dir() else shutil.move(str(dst), str(backup))
             dst.parent.mkdir(parents=True, exist_ok=True)
-            final = shutil.move(str(src), str(dst))
+            try:
+                final = shutil.move(str(src), str(dst))
+            except Exception:
+                if backup is not None and backup.exists() and not dst.exists():
+                    try:
+                        shutil.move(str(backup), str(dst))
+                    except OSError:
+                        pass
+                raise
+            if backup is not None and backup.exists():
+                if backup.is_dir():
+                    shutil.rmtree(backup, onerror=_force_remove_readonly)
+                else:
+                    backup.unlink(missing_ok=True)
             succeeded += 1
             results.append({"source": str(src), "destination": str(final), "ok": True})
         except Exception as exc:
@@ -471,7 +492,7 @@ def copy_machine_path(
     overwrite: bool = False,
     blocked_roots: tuple[Path, ...] = (),
 ) -> dict:
-    """复制电脑任意非系统路径的文件或目录。"""
+    """复制电脑任意非系统路径的文件或目录（保留符号链接不跟随越界读取）。"""
     src = normalize_input_path(src_raw)
     if is_blocked_path(src, blocked_roots):
         raise PermissionError("Refused: cannot copy from Gemini Bridge internal state directory.")
@@ -484,10 +505,10 @@ def copy_machine_path(
     if src.is_dir():
         if dst.exists() and overwrite:
             shutil.rmtree(dst, onerror=_force_remove_readonly)
-        shutil.copytree(src, dst, symlinks=False)
+        shutil.copytree(src, dst, symlinks=True)
         kind = "dir"
     else:
-        shutil.copy2(src, dst)
+        shutil.copy2(src, dst, follow_symlinks=False)
         kind = "file"
     return {"source": str(src), "destination": str(dst), "type": kind}
 

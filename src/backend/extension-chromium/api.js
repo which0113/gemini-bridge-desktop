@@ -74,7 +74,13 @@ function classifyNativeError(rawMessage) {
 // 持久化 Native Messaging 长连接管道（单次启动 native_host，避免每次轮询冷启 cmd.exe + python.exe 造成 400ms+ 延迟与杀软扫描抖动）
 const NATIVE_IDLE_DISCONNECT_MS = 60000;
 const NATIVE_DEFAULT_TIMEOUT_MS = 18000;
-const NATIVE_LONG_OPS = new Set(["repo.apply_update", "repo.check_update", "approvals.decide", "tunnel.refresh"]);
+const NATIVE_LONG_OPS = new Set([
+  "repo.apply_update",
+  "repo.check_update",
+  "approvals.decide",
+  "tunnel.refresh",
+  "memory.pick_dir",
+]);
 
 const nativePool = {
   host: null,
@@ -142,7 +148,16 @@ function detachNativePort(port, reasonMessage = "") {
       return;
     }
     const info = classifyNativeError(reasonMessage || "Native host has exited.");
-    active.reject(Object.assign(new Error(info.message), { code: info.code }));
+    const failErr = () => Object.assign(new Error(info.message), { code: info.code });
+    active.reject(failErr());
+    // 首次冷连即失败或宿主未安装时，快速清空等待队列，避免反复拉起失败进程
+    if (!active.wasReused || info.code === "host_not_installed") {
+      while (nativePool.queue.length > 0) {
+        const queued = nativePool.queue.shift();
+        queued?.reject?.(failErr());
+      }
+      return;
+    }
   }
   if (nativePool.queue.length > 0) {
     pumpNativeQueue();
@@ -385,11 +400,18 @@ const EXCLUDED_COOKIE_DOMAINS = [
   "googleusercontent.com",
   "youtube.com",
   "withgoogle.com",
+  "gmail.com",
+  "googlemail.com",
+  "g.co",
 ];
 
 function isExcludedCookieDomain(domain) {
-  const host = String(domain || "").trim().toLowerCase().replace(/^\.+/, "");
-  return EXCLUDED_COOKIE_DOMAINS.some((d) => host === d || host.endsWith("." + d));
+  const host = String(domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  if (!host) return true;
+  if (EXCLUDED_COOKIE_DOMAINS.some((d) => host === d || host.endsWith("." + d))) return true;
+  if (/(?:^|\.)google\.(?:co|com)\.[a-z]{2}$/i.test(host)) return true;
+  if (/(?:^|\.)google\.[a-z]{2}$/i.test(host)) return true;
+  return false;
 }
 
 function normalizeBrowserCookie(c) {

@@ -296,14 +296,24 @@ HIGHLIGHT_JS = r"""(payload) => {
 }"""
 
 
-def validate_public_url(raw_url: str) -> str:
-    """Allow only clean http:// or https:// URLs; block file://, chrome://, javascript:, etc."""
+def validate_public_url(raw_url: str, *, blocked_ports: tuple[int, ...] = (47645,)) -> str:
+    """Allow only clean http:// or https:// URLs; block metadata, link-local, unspecified, multicast, and Bridge loopback SSRF."""
+    import ipaddress
+    import socket
+
+    ports = set(blocked_ports)
+    try:
+        env_port = int(os.environ.get("GEMINI_BRIDGE_PORT", "").strip() or "0")
+        if 1 <= env_port <= 65535:
+            ports.add(env_port)
+    except ValueError:
+        pass
+
     url = str(raw_url or "").strip()
     if not url:
         raise ValueError("URL 不能为空。")
     if len(url) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in url):
         raise ValueError("URL 包含非法控制字符或过长。")
-    # Auto-prepend https:// for bare domains like "github.com/trending" while keeping explicit schemes strict
     if "://" not in url and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
         url = "https://" + url
     parsed = urlsplit(url)
@@ -312,12 +322,30 @@ def validate_public_url(raw_url: str) -> str:
         raise ValueError(f"内置浏览器仅允许访问 http:// 或 https:// 网址，已拒绝协议：{scheme or '(空)'}")
     if not parsed.netloc:
         raise ValueError("URL 缺少有效域名或主机地址。")
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     port = parsed.port or (443 if scheme == "https" else 80)
-    if host == "169.254.169.254":
+    if host in ("169.254.169.254", "metadata.google.internal", "metadata"):
         raise ValueError("已禁止访问云元数据地址。")
-    if host in ("127.0.0.1", "localhost", "::1") and port == 47645:
-        raise ValueError("已禁止内置浏览器访问 Gemini Bridge 自身服务端口。")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise ValueError(f"已禁止访问保留/链路本地地址：{host}")
+        if ip.is_loopback and port in ports:
+            raise ValueError("已禁止内置浏览器访问 Gemini Bridge 自身服务端口。")
+    except ValueError as exc:
+        if "已禁止" in str(exc):
+            raise
+        if host == "localhost" and port in ports:
+            raise ValueError("已禁止内置浏览器访问 Gemini Bridge 自身服务端口。")
+        # Quick non-blocking check for IPv4-mapped or resolved link-local/metadata IPs
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            for info in infos[:4]:
+                addr = ipaddress.ip_address(info[4][0])
+                if addr.is_link_local or addr.is_unspecified or (addr.is_loopback and port in ports):
+                    raise ValueError(f"已禁止访问解析到受保护地址的域名：{host}")
+        except OSError:
+            pass
     return url
 
 
@@ -635,6 +663,8 @@ class BuiltinBrowserManager:
         elif self._active_page is None or self._active_page not in pages:
             self._active_page = pages[-1]
 
+        if self._owner_cid is not None and self._owner_cid != cid:
+            raise PermissionError("内置浏览器正由另一个连接使用，请先关闭或在同一连接内操作。")
         self._owner_cid = cid
         self._touched = time.monotonic()
         await self._sync_imported_cookies()
@@ -856,6 +886,8 @@ class BuiltinBrowserManager:
             pages = self._live_pages()
             if not pages:
                 raise ValueError("内置浏览器尚未打开，请先调用 `browser_open`。")
+            if self._owner_cid is not None and self._owner_cid != cid:
+                raise PermissionError("内置浏览器正由另一个连接使用，已拒绝跨连接读取。")
             page = self._active_page if self._active_page in pages else pages[-1]
             self._active_page = page
             self._owner_cid = cid
@@ -886,6 +918,8 @@ class BuiltinBrowserManager:
                 else:
                     raise ValueError("内置浏览器尚未打开，请先调用 `browser_open`。")
             else:
+                if self._owner_cid is not None and self._owner_cid != cid:
+                    raise PermissionError("内置浏览器正由另一个连接使用，已拒绝跨连接操作。")
                 page = self._active_page if self._active_page in pages else pages[-1]
                 self._active_page = page
                 self._owner_cid = cid
@@ -1021,7 +1055,8 @@ class BuiltinBrowserManager:
                         await page.goto(validate_public_url(step["url"]), wait_until="domcontentloaded", timeout=20_000)
                     executed.append({"step": idx, "action": "new_tab", "url": page.url})
                 elif act == "switch_tab":
-                    tab_idx = int(step.get("index", 0))
+                    raw_idx = step.get("index")
+                    tab_idx = 0 if raw_idx is None else int(raw_idx)
                     live = self._live_pages()
                     if not (0 <= tab_idx < len(live)):
                         raise ValueError(f"标签页索引 {tab_idx} 超出范围（共 {len(live)} 个）。")
@@ -1032,7 +1067,8 @@ class BuiltinBrowserManager:
                     executed.append({"step": idx, "action": "switch_tab", "index": tab_idx, "url": page.url})
                 elif act == "close_tab":
                     live = self._live_pages()
-                    tab_idx = int(step.get("index", live.index(page) if page in live else 0))
+                    raw_idx = step.get("index")
+                    tab_idx = (live.index(page) if page in live else 0) if raw_idx is None else int(raw_idx)
                     if not (0 <= tab_idx < len(live)):
                         raise ValueError(f"标签页索引 {tab_idx} 超出范围。")
                     target_p = live[tab_idx]
@@ -1073,6 +1109,8 @@ class BuiltinBrowserManager:
                     return {"action": "new", "tabs": await self._list_tabs_info()}
                 return {"action": action, "running": False, "tabs": []}
 
+            if self._owner_cid is not None and self._owner_cid != cid:
+                raise PermissionError("内置浏览器正由另一个连接使用，已拒绝跨连接管理标签页。")
             if action == "list":
                 return {"action": "list", "running": True, "tabs": await self._list_tabs_info()}
             if action == "new":
